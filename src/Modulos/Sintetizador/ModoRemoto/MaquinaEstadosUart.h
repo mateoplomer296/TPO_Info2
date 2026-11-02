@@ -2,7 +2,7 @@
  * RemotoConfig.h
  *
  *  Created on: 30 oct 2026
- *      Author: elPapu777
+ *      Author: Mateo Plomer
  */
 
 #ifndef MODULOS_SINTETIZADOR_MODOREMOTO_MAQUINAESTADOSUART_H_

@@ -189,10 +189,32 @@ void Sintetizador::remotePote(uint8_t id, uint16_t valor)
 {
 	if(m_estado != REMOTE)
 		return;
-	if(id>=0 && id<=6)
+	switch(id)
 	{
-		m_paramRemoto[id]=valor;
+		case 0: // attack
+			m_car.setAttack(valor);
+			break;
+		case 1: // decay
+			m_car.setDecay(valor);
+			break;
+		case 2: // sustain
+			m_car.setSustain(valor);
+			break;
+		case 3: // release
+			m_car.setRelease(valor);
+			break;
+		case 4: // Mod Freq
+			m_ratio = 1 + ((valor * 7) / 4095);
+			aplicarFrecuencia();
+			break;
+		case 5: // FM
+			m_fmIndice = 500000 + (((uint32_t)valor * 1000000) / 4095);
+			break;
+		case 6: // Volumen
+			m_car.setVolumen(valor);
+			break;
 	}
+
 }
 
 Sintetizador::~Sintetizador() {

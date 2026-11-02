@@ -2,7 +2,7 @@
  * RemotoConfig.cpp
  *
  *  Created on: 30 oct 2026
- *      Author: elPapu777
+ *      Author: Mateo Plomer
  */
 
 #include <stdint.h>
