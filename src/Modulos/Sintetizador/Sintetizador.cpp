@@ -193,15 +193,19 @@ void Sintetizador::remotePote(uint8_t id, uint16_t valor)
 	{
 		case 0: // attack
 			m_car.setAttack(valor);
+			m_mod.setAttack(valor);
 			break;
 		case 1: // decay
 			m_car.setDecay(valor);
+			m_mod.setDecay(valor);
 			break;
 		case 2: // sustain
 			m_car.setSustain(valor);
+			m_mod.setSustain(valor);
 			break;
 		case 3: // release
 			m_car.setRelease(valor);
+			m_mod.setRelease(valor);
 			break;
 		case 4: // Mod Freq
 			m_ratio = 1 + ((valor * 7) / 4095);
@@ -212,6 +216,7 @@ void Sintetizador::remotePote(uint8_t id, uint16_t valor)
 			break;
 		case 6: // Volumen
 			m_car.setVolumen(valor);
+			m_mod.setVolumen(valor);
 			break;
 	}
 
