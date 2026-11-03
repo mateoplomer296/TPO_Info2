@@ -63,7 +63,7 @@ void MaquinaEstadosUart(void)
 	uint8_t dato = 0;
 	static uint8_t u = 0;
 	static uint8_t trama[TamTrama + 1]={0};
-	while(uart0.popRx(&dato))
+	while(uart0.Message(&dato,1))
 	{
 		switch(estado)
 		{

@@ -9,7 +9,7 @@
 #include <ModoRemoto/MaquinaEstadosUart.h>
 
 Sintetizador::Sintetizador(Teclado& t, ADCScanner& s) :
-	m_estado(STANDALONE), m_teclado(t), m_scanner(s),
+	m_estado(REMOTE), m_teclado(t), m_scanner(s),
     m_sine(440000, 512), m_square(440000, 512),
     m_saw(440000, 512),  m_tri(440000, 512),
     m_modOsc(880000, 512),
@@ -94,10 +94,10 @@ void Sintetizador::atenderBotones(uint8_t boton)
 	case 37: //Modo Standalone/Remoto
 		m_modo = (m_modo + 1) % 2;
 		if(m_modo == 0)
-			m_estado = STANDALONE;
+			m_estado = REMOTE;
 		else
 		{
-			m_estado = REMOTE;
+			m_estado = STANDALONE;
 			iniciarRemoteUart();
 		}
 		break;
