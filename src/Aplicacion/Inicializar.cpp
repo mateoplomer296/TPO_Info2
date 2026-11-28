@@ -68,7 +68,20 @@ Gpio* returns[] = { &fil0, &fil1, &fil2, &fil3, nullptr };
 // Crear el teclado
 Teclado teclado(returns, scans);
 
-Sintetizador Synth(teclado, scanner);
+//LCD
+Gpio lcdD4(Gpio::PORT0, 7, Gpio::PULLUP, Gpio::SALIDA, Gpio::ALTO);
+Gpio lcdD5(Gpio::PORT0, 6, Gpio::PULLUP, Gpio::SALIDA, Gpio::ALTO);
+Gpio lcdD6(Gpio::PORT0, 5, Gpio::PULLUP, Gpio::SALIDA, Gpio::ALTO);
+Gpio lcdD7(Gpio::PORT0, 3, Gpio::PULLUP, Gpio::SALIDA, Gpio::ALTO);
+Gpio lcdRS(Gpio::PORT0, 2, Gpio::PULLUP, Gpio::SALIDA, Gpio::ALTO);
+Gpio lcdEN(Gpio::PORT0, 1, Gpio::PULLUP, Gpio::SALIDA, Gpio::ALTO);
+
+// El orden importa: D4, D5, D6, D7, RS, EN
+Gpio* busLcd[6] = { &lcdD4, &lcdD5, &lcdD6, &lcdD7, &lcdRS, &lcdEN };
+
+Lcd LCD(busLcd);
+
+Sintetizador Synth(teclado, scanner, LCD);
 
 Gpio pin_debug ( Gpio::PORT0 , 13 , Gpio::PULLUP , Gpio::SALIDA , Gpio::ALTO );
 //Gpio g_pulsador1 ( Gpio::PORT0 , 27 , Gpio::PULLUP , Gpio::ENTRADA , Gpio::ALTO );

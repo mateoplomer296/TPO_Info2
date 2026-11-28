@@ -16,23 +16,30 @@
 #include "Sawosc.h"
 #include "ADSR.h"
 #include "AdcScanner.h"
+#include "Lcd.h"
+#include <cstdio>
+#include <cstring>
+#define TICKS_LCD 2000
+#define LCD_UMBRAL_POTE  30
 
-class Sintetizador {
+class Sintetizador : public PerifericoTemporizado{
 public:
 enum Estado{STANDALONE, REMOTE};
-Sintetizador(Teclado& teclado, ADCScanner& scanner);
+Sintetizador(Teclado& teclado, ADCScanner& scanner, Lcd& lcd);
 void ejecutar();                    // se llama en el while del main
 void cambiarEstado(Estado nuevo);
 uint16_t generarSample();
 void remoteTecla(uint8_t id, uint16_t valor);
 void remotePote(uint8_t id, uint16_t valor);
 virtual ~Sintetizador();
+void HandlerDelPeriferico(void);
 
 
 private:
 	Estado m_estado;
 	Teclado&    m_teclado;
 	ADCScanner& m_scanner;
+	Lcd& m_LCD;
 
 	Sineosc   m_sine;
 	Squareosc m_square;
@@ -52,6 +59,15 @@ private:
 	uint32_t m_phaseIncBase;
 	uint32_t m_ratio;
 	int32_t  m_fmIndice;
+	uint32_t m_valores[7]; // valores para el LCD
+	uint32_t m_msgValor;
+	volatile uint32_t m_lcdTicks;
+	uint32_t m_lcdPoteTicks;
+	uint16_t    m_potPrev[8];
+	uint16_t m_valoresPrev[7];
+	bool     m_valoresListo;
+	const char* m_msgNombre;
+	char        m_lcdPrev[2][LCD_LINE_SIZE + 1];
 
 	uint8_t m_modo; 	// para alternar standalone y remoto
 
@@ -108,8 +124,9 @@ private:
 	void aplicarFrecuencia();
 	void siguienteOnda();
 	void iniciarRemoteUart();
-
+	void ticksLCD();
 	void actualizarLCD();
+	void detectarCambio();
 
 
 

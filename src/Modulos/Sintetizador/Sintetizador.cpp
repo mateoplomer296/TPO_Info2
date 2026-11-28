@@ -8,8 +8,8 @@
 #include <Sintetizador/Sintetizador.h>
 #include <ModoRemoto/MaquinaEstadosUart.h>
 
-Sintetizador::Sintetizador(Teclado& t, ADCScanner& s) :
-	m_estado(STANDALONE), m_teclado(t), m_scanner(s),
+Sintetizador::Sintetizador(Teclado& t, ADCScanner& s,Lcd& lcd) :
+	m_estado(STANDALONE), m_teclado(t), m_scanner(s), m_LCD(lcd),
     m_sine(440000, 512), m_square(440000, 512),
     m_saw(440000, 512),  m_tri(440000, 512),
     m_modOsc(880000, 512),
@@ -21,6 +21,13 @@ Sintetizador::Sintetizador(Teclado& t, ADCScanner& s) :
 	m_ondas[2] = &m_saw;
 	m_ondas[3] = &m_tri;
 	m_osc = m_ondas[0];
+	m_lcdTicks = 0;
+	m_msgNombre = "";
+	m_msgValor = 0;
+	m_valoresListo = false;
+	memset(m_potPrev, 0, sizeof(m_potPrev));
+	memset(m_lcdPrev, 0, sizeof(m_lcdPrev));
+	InstalarPerifericoTemporizado(this);
 }
 void Sintetizador::ejecutar()
 {
@@ -72,6 +79,32 @@ void Sintetizador::atenderTeclado()
 		 	 atenderBotones(tecla);
 		}
 }
+void Sintetizador::detectarCambio()
+{
+    static const char* const nombre[7] =
+        { "Att", "Dec", "Sus", "Rel", "Ratio", "FM", "Vol" };
+
+    for(uint8_t i = 0; i < 7; i++)
+    {
+        if(!m_valoresListo)
+        {
+            m_valoresPrev[i] = m_valores[i];
+            continue;
+        }
+
+        uint16_t umbral = (i == 4) ? 1 : LCD_UMBRAL_POTE;
+
+        int32_t d = (int32_t)m_valores[i] - (int32_t)m_valoresPrev[i];
+        if(d >= (int32_t)umbral || d <= -(int32_t)umbral)
+        {
+            m_valoresPrev[i] = m_valores[i];
+            m_msgNombre = nombre[i];
+            m_msgValor  = m_valores[i];
+            m_lcdTicks  = TICKS_LCD;
+        }
+    }
+    m_valoresListo = true;
+}
 void Sintetizador::atenderBotones(uint8_t boton)
 {
 	switch(boton)
@@ -94,7 +127,10 @@ void Sintetizador::atenderBotones(uint8_t boton)
 	case 37: //Modo Standalone/Remoto
 		m_modo = (m_modo + 1) % 2;
 		if(m_modo == 0)
+		{
+			m_valoresListo = false;
 			m_estado = STANDALONE;
+		}
 		else
 		{
 			m_estado = REMOTE;
@@ -129,6 +165,17 @@ void Sintetizador::estadoStandalone()//ignorar uart, valores adsr por pots
 
 	m_fmIndice = 500000 + (((uint32_t)m_scanner.getParam(6) * 1000000) / 4095);
 	m_ratio = 1 + ((m_scanner.getParam(7) * 7) / 4095); 	//ratio y fmindice se manejan siempre
+
+	// valores para el LCD
+	m_valores[0] = m_scanner.getParam(1);
+	m_valores[1] = m_scanner.getParam(2);
+	m_valores[2] = m_scanner.getParam(3);
+	m_valores[3] = m_scanner.getParam(4);
+	m_valores[4] = m_ratio;
+	m_valores[5] = m_scanner.getParam(6);
+	m_valores[6] = m_scanner.getParam(5);
+
+	detectarCambio();
 }
 void Sintetizador::estadoRemote()//ignorar pots fisicos, manejado por uart
 {
@@ -158,11 +205,51 @@ uint16_t Sintetizador::generarSample()
 	m_osc->setPhaseInc((uint32_t)((int32_t)m_phaseIncBase + desviacion));
 	return m_osc->nextSample(m_car.getAmplitud());
 }
+void Sintetizador::ticksLCD()
+{
+    if(m_lcdTicks > 0)
+        m_lcdTicks--;
+}
+/*
 void Sintetizador::actualizarLCD()
 {
+	static const char* const onda[] = { "SEN", "CUA", "SIE", "TRI" };
+	static const char* const modo[] = { "STANDALONE ", "REMOTE "};
+	char l0[LCD_LINE_SIZE+1]; // linea 0
+	char l1[LCD_LINE_SIZE+1]; // linea 1
 
+	if(m_estado == STANDALONE)
+	{
+		snprintf(l0, LCD_LINE_SIZE, "%s %s", modo[0], onda[m_onda]);
+		m_LCD.Set(l0, 0, 0);
+	}
+	else
+	{
+		snprintf(l0, LCD_LINE_SIZE, "%s %s", modo[1], onda[m_onda]);
+		m_LCD.Set(l0, 0, 0);
+	}
+
+	if(m_lcdTicks > 0)
 }
+*/
+void Sintetizador::actualizarLCD()
+{
+    static const char* const onda[] = { "SEN", "CUA", "SIE", "TRI" };
+    static const char* const modo[] = { "STANDALONE", "REMOTE" };
+    char l0[LCD_LINE_SIZE + 1];
+    char l1[LCD_LINE_SIZE + 1];
 
+    snprintf(l0, sizeof(l0), "%-10s %-5s",
+             modo[(m_estado == STANDALONE) ? 0 : 1], onda[m_onda]);
+
+    if(m_lcdTicks > 0)
+        snprintf(l1, sizeof(l1), "%s: %-8u", m_msgNombre, (unsigned)m_msgValor);
+    else
+        snprintf(l1, sizeof(l1), "%-16s", "");
+
+    if(strcmp(l0, m_lcdPrev[0]) != 0) { m_LCD.Set(l0, 0, 0); strcpy(m_lcdPrev[0], l0); }
+    if(strcmp(l1, m_lcdPrev[1]) != 0) { m_LCD.Set(l1, 1, 0); strcpy(m_lcdPrev[1], l1); }
+}
 void Sintetizador::iniciarRemoteUart()
 {
 	MaquinaEstadosUart();
@@ -220,6 +307,11 @@ void Sintetizador::remotePote(uint8_t id, uint16_t valor)
 			break;
 	}
 
+}
+
+void Sintetizador::HandlerDelPeriferico(void)
+{
+    ticksLCD();
 }
 
 Sintetizador::~Sintetizador() {

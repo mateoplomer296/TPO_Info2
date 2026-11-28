@@ -61,7 +61,7 @@ extern Sintetizador Synth;
 //extern Gpio col0;
 //extern Gpio fil0;
 
-
+extern Lcd LCD;
 
 void Scheduler (void);
 void Callback1(void);
