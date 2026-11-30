@@ -1,9 +1,7 @@
 #include "Inicializar.h"
 
-//Timer timerled(Timer::SEG,Callback1);
-
-uint32_t fmIndice = 100000000;
-uint32_t  sine_phaseIncBase = 1;
+//uint32_t fmIndice = 100000000;
+//uint32_t  sine_phaseIncBase = 1;
 void Callback1(void)
 {
 

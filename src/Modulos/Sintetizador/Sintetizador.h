@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstring>
 #define TICKS_LCD 2000
+#define LCD_REFRESH_MS 100   // cada linea tarda ~34 ms en salir (1 nibble por ms)
 #define LCD_UMBRAL_POTE  30
 
 class Sintetizador : public PerifericoTemporizado{
@@ -62,6 +63,7 @@ private:
 	uint32_t m_valores[7]; // valores para el LCD
 	uint32_t m_msgValor;
 	volatile uint32_t m_lcdTicks;
+	volatile uint32_t m_lcdRefresh;   // ms que faltan para poder volver a escribir el LCD
 	uint32_t m_lcdPoteTicks;
 	uint16_t    m_potPrev[8];
 	uint16_t m_valoresPrev[7];

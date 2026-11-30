@@ -25,15 +25,18 @@
 class Lcd:public PerifericoTemporizado
 {
 	private:
-		uint8_t m_lcdBuffer[LCD_BUFFER_SIZE];
-		uint32_t m_lcdInxIn;
-		uint32_t m_lcdInxOut;
+		// volatile: el main escribe (Push) y el SysTick lee (Pop) al mismo tiempo
+		volatile uint8_t  m_lcdBuffer[LCD_BUFFER_SIZE];
+		volatile uint32_t m_lcdInxIn;
+		volatile uint32_t m_lcdInxOut;
 		uint32_t m_lcdDataCount;
+		uint8_t  m_lcdEspera;     // ticks (ms) a esperar tras un comando lento (clear / home)
 		Gpio**   m_bus;
 
 	public:
 		Lcd(Gpio** bus);
-		void Set( const char *string , uint8_t line , uint8_t pos );
+		// Devuelve false (y no escribe nada) si el buffer no tiene lugar
+		bool Set( const char *string , uint8_t line , uint8_t pos );
 		void HandlerDelPeriferico(void);
 		virtual ~Lcd();
 

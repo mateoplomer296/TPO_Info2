@@ -7,14 +7,33 @@
 
 #include <Lcd.h>
 
+// Demora corta para el pulso de EN (el HD44780 pide E en alto >= 450 ns).
+// volatile para que el optimizador no la elimine.
+static inline void lcdDelayCorto(void)
+{
+	for (volatile uint32_t d = 0; d < 20; d++);
+}
 
 Lcd::~Lcd() {
 	// TODO Auto-generated destructor stub
 }
 
-void Lcd::Set( const char *string , uint8_t line , uint8_t pos )
+bool Lcd::Set( const char *string , uint8_t line , uint8_t pos )
 {
 	uint8_t i ;
+
+	// Nibbles necesarios: 2 por el comando de posicion + 2 por caracter
+	uint32_t largo = 0;
+	while ( string[ largo ] != '\0' )
+		largo++;
+	uint32_t necesarios = 2 * ( 1 + largo );
+
+	// Lugar libre en el buffer circular. Se deja siempre al menos 2 nibbles
+	// vacios para que InxIn nunca alcance a InxOut (eso se veria como vacio).
+	uint32_t usados = ( m_lcdInxIn + LCD_BUFFER_SIZE - m_lcdInxOut ) % LCD_BUFFER_SIZE;
+	if ( necesarios + 2 > LCD_BUFFER_SIZE - usados )
+		return false;	// no entra: no escribo nada para no pisar lo encolado
+
 	switch( line )
 	{
 		case 0:
@@ -26,6 +45,8 @@ void Lcd::Set( const char *string , uint8_t line , uint8_t pos )
 	}
 	for(i = 0; string[ i ] != '\0'; i++ )
 		Push( string[ i ], LCD_DATA );
+
+	return true;
 }
 
 Lcd::Lcd( Gpio** bus):m_bus( bus )
@@ -34,12 +55,13 @@ Lcd::Lcd( Gpio** bus):m_bus( bus )
 	m_lcdInxIn = 0;
 	m_lcdInxOut = 0;;
 	m_lcdDataCount = 0;
+	m_lcdEspera = 0;
 	InstalarPerifericoTemporizado(this);
 
 	m_bus[LCD_EN]->ClrPin();		// EN = 0
 
 	// Demora
-	for (uint32_t i = 0 ; i < 10000 ; i++);
+	for (volatile uint32_t i = 0 ; i < 1000000 ; i++);
 
 	// Ponemos el dato en el bus
 
@@ -51,11 +73,13 @@ Lcd::Lcd( Gpio** bus):m_bus( bus )
 		m_bus[LCD_D7]->ClrPin();
 
 		m_bus[LCD_RS]->ClrPin();	// RS = 0 => comando
+		lcdDelayCorto();
 		m_bus[LCD_EN]->SetPin();	// EN = 1 => Habilito => entreo el dato
+		lcdDelayCorto();
 		m_bus[LCD_EN]->ClrPin();	// EN = 0
 
 		// Demora
-		for (uint32_t i = 0 ; i < 10000 ; i++);
+		for (volatile uint32_t i = 0 ; i < 10000 ; i++);
 	}
 
 	// Configuracion en 4 bits
@@ -65,11 +89,13 @@ Lcd::Lcd( Gpio** bus):m_bus( bus )
 	m_bus[LCD_D7]->ClrPin();
 
 	m_bus[LCD_RS]->ClrPin();
+	lcdDelayCorto();
 	m_bus[LCD_EN]->SetPin();
+	lcdDelayCorto();
 	m_bus[LCD_EN]->ClrPin();
 
 	// Demora
-	for (uint32_t i = 0 ; i < 10000 ; i++);
+	for (volatile uint32_t i = 0 ; i < 10000 ; i++);
 
 	// A partir de aca el LCD pasa a 4 bits !!!
 	// DL = 0: 4 bits de datos
@@ -103,7 +129,13 @@ int8_t Lcd::Push( uint8_t data , uint8_t control )
 
 	m_lcdBuffer [ m_lcdInxIn ] = data & 0x0f;
 	if ( control == LCD_CONTROL )
+	{
 		m_lcdBuffer [ m_lcdInxIn ] |= 0x80; // Conrol
+		// Clear display (0x01) y Return home (0x02/0x03) tardan ~1.5 ms:
+		// marco el ultimo nibble para que el handler espere antes del siguiente
+		if ( data >= 0x01 && data <= 0x03 )
+			m_lcdBuffer [ m_lcdInxIn ] |= 0x40;
+	}
 
 	m_lcdDataCount += 2;
 
@@ -136,6 +168,13 @@ void Lcd::HandlerDelPeriferico( void )
 {
 	int16_t data;
 
+	// Esperando que el LCD termine un comando lento
+	if ( m_lcdEspera > 0 )
+	{
+		m_lcdEspera--;
+		return;
+	}
+
 	if ( ( data = Pop( ) ) == -1 )
 		return;
 
@@ -152,11 +191,12 @@ void Lcd::HandlerDelPeriferico( void )
 	else
 		m_bus[LCD_RS]->SetPin();		// Dato
 
-	// Demora para asegurar el pulso de EN
+	lcdDelayCorto();                 // setup de RS/datos antes de subir E
 	m_bus[LCD_EN]->SetPin();
-	m_bus[LCD_EN]->SetPin();
-
+	lcdDelayCorto();                 // E en alto >= 450 ns
 	m_bus[LCD_EN]->ClrPin();
-	m_bus[LCD_EN]->ClrPin();
+	lcdDelayCorto();                 // hold
 
+	if ( ( (uint8_t) data ) & 0x40 )
+		m_lcdEspera = 3;             // 3 ms extra (el clear pide ~1.5 ms)
 }

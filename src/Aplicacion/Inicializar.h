@@ -34,23 +34,12 @@
 #include "Sintetizador.h"
 #include <ModoRemoto/MaquinaEstadosUart.h>
 
-extern Gpio pin_debug;
-
-extern Led ledV;
-extern Led ledR;
-extern Led ledA;
-
-extern DigitalInputs teclaOn;
-extern DigitalInputs teclaOff;
-
 extern Sineosc sine;
 extern Sineosc mod;
 extern Squareosc squa;
 extern Sawosc saw;
 
 extern ADCScanner scanner;
-extern ADSR adsr_car;
-extern ADSR adsr_mod;
 
 extern Uart uart0;
 

@@ -8,6 +8,35 @@
 #include <Sintetizador/Sintetizador.h>
 #include <ModoRemoto/MaquinaEstadosUart.h>
 
+// ---------------------------------------------------------------------
+// Ratio 1..8 a partir del pote (0..4095), con histeresis.
+// El rango se divide en 8 bandas iguales de 512 cuentas. Para cambiar de
+// ratio el pote tiene que entrar RATIO_HIST cuentas dentro de la banda
+// nueva; asi el ruido del ADC en el borde entre dos bandas no lo hace saltar.
+// ---------------------------------------------------------------------
+#define RATIO_BANDA  512
+#define RATIO_HIST   60
+
+static uint32_t ratioConHisteresis(uint16_t raw, uint32_t ratioActual)
+{
+	uint32_t nuevo = 1 + raw / RATIO_BANDA;          // 1..8
+	if (nuevo > 8) nuevo = 8;
+
+	if (nuevo > ratioActual)
+	{
+		uint32_t borde = (nuevo - 1) * RATIO_BANDA;   // inicio de la banda nueva
+		if (raw < borde + RATIO_HIST)
+			return ratioActual;                       // todavia muy cerca del borde
+	}
+	else if (nuevo < ratioActual)
+	{
+		uint32_t borde = nuevo * RATIO_BANDA;         // fin de la banda nueva
+		if ((uint32_t)raw + RATIO_HIST > borde)
+			return ratioActual;
+	}
+	return nuevo;
+}
+
 Sintetizador::Sintetizador(Teclado& t, ADCScanner& s,Lcd& lcd) :
 	m_estado(STANDALONE), m_teclado(t), m_scanner(s), m_LCD(lcd),
     m_sine(440000, 512), m_square(440000, 512),
@@ -22,6 +51,7 @@ Sintetizador::Sintetizador(Teclado& t, ADCScanner& s,Lcd& lcd) :
 	m_ondas[3] = &m_tri;
 	m_osc = m_ondas[0];
 	m_lcdTicks = 0;
+	m_lcdRefresh = 0;
 	m_msgNombre = "";
 	m_msgValor = 0;
 	m_valoresListo = false;
@@ -164,7 +194,7 @@ void Sintetizador::estadoStandalone()//ignorar uart, valores adsr por pots
 	}
 
 	m_fmIndice = 500000 + (((uint32_t)m_scanner.getParam(6) * 1000000) / 4095);
-	m_ratio = 1 + ((m_scanner.getParam(7) * 7) / 4095); 	//ratio y fmindice se manejan siempre
+	m_ratio = ratioConHisteresis(m_scanner.getParam(7), m_ratio); 	//ratio y fmindice se manejan siempre
 
 	// valores para el LCD
 	m_valores[0] = m_scanner.getParam(1);
@@ -209,6 +239,8 @@ void Sintetizador::ticksLCD()
 {
     if(m_lcdTicks > 0)
         m_lcdTicks--;
+    if(m_lcdRefresh > 0)
+        m_lcdRefresh--;
 }
 /*
 void Sintetizador::actualizarLCD()
@@ -238,17 +270,30 @@ void Sintetizador::actualizarLCD()
     static const char* const modo[] = { "STANDALONE", "REMOTE" };
     char l0[LCD_LINE_SIZE + 1];
     char l1[LCD_LINE_SIZE + 1];
+    char tmp[LCD_LINE_SIZE + 1];
+
+    // No escribir mas rapido de lo que el LCD puede sacar (1 nibble por ms)
+    if(m_lcdRefresh > 0)
+        return;
 
     snprintf(l0, sizeof(l0), "%-10s %-5s",
              modo[(m_estado == STANDALONE) ? 0 : 1], onda[m_onda]);
 
+    // Siempre 16 caracteres, para que no queden restos del mensaje anterior
     if(m_lcdTicks > 0)
-        snprintf(l1, sizeof(l1), "%s: %-8u", m_msgNombre, (unsigned)m_msgValor);
+        snprintf(tmp, sizeof(tmp), "%s: %u", m_msgNombre, (unsigned)m_msgValor);
     else
-        snprintf(l1, sizeof(l1), "%-16s", "");
+        tmp[0] = '\0';
+    snprintf(l1, sizeof(l1), "%-16s", tmp);
 
-    if(strcmp(l0, m_lcdPrev[0]) != 0) { m_LCD.Set(l0, 0, 0); strcpy(m_lcdPrev[0], l0); }
-    if(strcmp(l1, m_lcdPrev[1]) != 0) { m_LCD.Set(l1, 1, 0); strcpy(m_lcdPrev[1], l1); }
+    // m_lcdPrev solo se actualiza si la linea realmente se encolo;
+    // si el buffer estaba lleno se reintenta en el proximo refresco
+    bool escribi = false;
+    if(strcmp(l0, m_lcdPrev[0]) != 0 && m_LCD.Set(l0, 0, 0)) { strcpy(m_lcdPrev[0], l0); escribi = true; }
+    if(strcmp(l1, m_lcdPrev[1]) != 0 && m_LCD.Set(l1, 1, 0)) { strcpy(m_lcdPrev[1], l1); escribi = true; }
+
+    if(escribi)
+        m_lcdRefresh = LCD_REFRESH_MS;
 }
 void Sintetizador::iniciarRemoteUart()
 {
