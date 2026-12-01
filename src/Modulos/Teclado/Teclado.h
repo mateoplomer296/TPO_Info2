@@ -57,6 +57,7 @@ class Teclado : public PerifericoTemporizado
 		int8_t m_MaxReturns;
 		int8_t m_MaxScans;
 		uint8_t m_TeclaConfirmada; // ultima tecla confirmada
+		uint8_t m_UltimaTecla;     // ultima tecla leida por TecladoHW (para el doble contacto)
 
 	public:
 		Teclado ( Gpio **r , Gpio **s = nullptr);

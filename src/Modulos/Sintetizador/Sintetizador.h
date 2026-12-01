@@ -20,7 +20,7 @@
 #include <cstdio>
 #include <cstring>
 #define TICKS_LCD 2000
-#define LCD_REFRESH_MS 100   // cada linea tarda ~34 ms en salir (1 nibble por ms)
+#define LCD_REFRESH_MS 100   // cada ~34 ms en salir (1 nibble por ms)
 #define LCD_UMBRAL_POTE  30
 
 class Sintetizador : public PerifericoTemporizado{
@@ -60,6 +60,7 @@ private:
 	uint32_t m_phaseIncBase;
 	uint32_t m_ratio;
 	int32_t  m_fmIndice;
+	volatile int32_t m_fmProfundidad;	// factor de FM precalculado para la ISR de audio
 	uint32_t m_valores[7]; // valores para el LCD
 	uint32_t m_msgValor;
 	volatile uint32_t m_lcdTicks;
@@ -72,6 +73,10 @@ private:
 	char        m_lcdPrev[2][LCD_LINE_SIZE + 1];
 
 	uint8_t m_modo; 	// para alternar standalone y remoto
+	uint8_t m_teclaSonando;	// tecla fisica que esta sonando (NO_KEY si ninguna)
+	int8_t   m_octava;		// desplazamiento de octava: OCTAVA_MIN..OCTAVA_MAX
+	uint32_t m_notaBase;	// frecuencia de la ultima nota tocada, sin octava (mHz)
+	uint32_t conOctava(uint32_t frec) const;
 
 
 	const uint32_t NOTAS[32] =
@@ -122,6 +127,7 @@ private:
 
 	void atenderTeclado();     // notas, siempre activo
 	void atenderBotones(uint8_t boton);     // eventos de función, siempre activo
+	void actualizarProfundidadFM();         // precalcula el factor de FM para la ISR
 	void estadoStandalone();   // los parámetros vienen de los pots
 	void estadoRemote();       // los parámetros vienen de la UART
 	void aplicarFrecuencia();

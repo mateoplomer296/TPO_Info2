@@ -14,6 +14,7 @@ m_decDecay(1),
 m_decRelease(1),
 m_nivSustain(256000),
 m_volumen(512000),
+m_sustainPot(2048),
 m_estado(SILENCIO)
 {}
 
@@ -114,8 +115,15 @@ void ADSR::setDecay(uint16_t potval) {
 }
 
 void ADSR::setSustain(uint16_t potval) {
-    // potval 0-4095 → nivel 0 a 512000
-    m_nivSustain = ((uint32_t)potval * 512000) / 4095;
+    // potval 0-4095 → nivel 0% a 100% del volumen
+    m_sustainPot = potval;
+    recalcularSustain();
+}
+
+// El sustain es una fraccion del volumen, asi el pote de volumen
+// tambien afecta a la nota sostenida (no solo al pico del attack)
+void ADSR::recalcularSustain() {
+    m_nivSustain = (uint32_t)(((uint64_t)m_volumen * m_sustainPot) / 4095);
 }
 
 void ADSR::setRelease(uint16_t potval) {
@@ -133,6 +141,7 @@ void ADSR::setRelease(uint16_t potval) {
 void ADSR::setVolumen(uint16_t potval) {
     // potval 0-4095 → volumen 0 a 512000
     m_volumen = ((uint32_t)potval * 512000) / 4095;
+    recalcularSustain();
 }
 
 ADSR::~ADSR() {}

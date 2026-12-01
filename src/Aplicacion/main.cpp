@@ -33,19 +33,7 @@ InicializarTimerAudio();
 
     while(1)
     {
-
-
-//    	uint8_t tecla       = teclado.GetKey();
-//    	uint8_t teclaSuelta = teclado.GetKeyReleased();
-
-    	// uint32_t ratio = 1 + ((scanner.getParam(7) * 7) / 4095);
-
-
     	 Synth.ejecutar();
-
-
-
-
     }
     return 0 ;
 }

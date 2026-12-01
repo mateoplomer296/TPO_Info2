@@ -16,6 +16,9 @@ private:
 	uint32_t m_decRelease;
 	uint32_t m_nivSustain;
 	uint32_t m_volumen;
+	uint16_t m_sustainPot;	// valor crudo del pote de sustain (0-4095), fraccion del volumen
+
+	void recalcularSustain();
 
 
 

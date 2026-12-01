@@ -35,20 +35,20 @@ Uart uart0(
 		64,					// tamaño de buffer de Rx
 		64 );				// tamaño de buffer de Tx
 
-Gpio col0(Gpio::PORT0,  11, Gpio::PUSHPULL, Gpio::SALIDA, Gpio::ALTO);   // scn — columnas
+Gpio col0(Gpio::PORT1,  0, Gpio::PUSHPULL, Gpio::SALIDA, Gpio::ALTO);   // scn — columnas
 Gpio col1(Gpio::PORT0,  10, Gpio::PUSHPULL, Gpio::SALIDA, Gpio::ALTO);
-Gpio col2(Gpio::PORT1,  0, Gpio::PUSHPULL, Gpio::SALIDA, Gpio::ALTO);
-Gpio col3(Gpio::PORT1,  1, Gpio::PUSHPULL, Gpio::SALIDA, Gpio::ALTO);
-Gpio col4(Gpio::PORT1,  2, Gpio::PUSHPULL, Gpio::SALIDA, Gpio::ALTO);
+Gpio col2(Gpio::PORT1,  1, Gpio::PUSHPULL, Gpio::SALIDA, Gpio::ALTO);
+Gpio col3(Gpio::PORT1,  2, Gpio::PUSHPULL, Gpio::SALIDA, Gpio::ALTO);
+Gpio col4(Gpio::PORT0,  11, Gpio::PUSHPULL, Gpio::SALIDA, Gpio::ALTO);
 
-Gpio fil0(Gpio::PORT0,  26, Gpio::PULLUP, Gpio::ENTRADA, Gpio::BAJO);  // ret — filas
-Gpio fil1(Gpio::PORT0,  27, Gpio::PULLUP, Gpio::ENTRADA, Gpio::BAJO);
-Gpio fil2(Gpio::PORT0,  28, Gpio::PULLUP, Gpio::ENTRADA, Gpio::BAJO);
-Gpio fil3(Gpio::PORT0,  29, Gpio::PULLUP, Gpio::ENTRADA, Gpio::BAJO);
-Gpio fil4(Gpio::PORT0,  30, Gpio::PULLUP, Gpio::ENTRADA, Gpio::BAJO);
-Gpio fil5(Gpio::PORT0,  31, Gpio::PULLUP, Gpio::ENTRADA, Gpio::BAJO);
-Gpio fil6(Gpio::PORT0,  9, Gpio::PULLUP, Gpio::ENTRADA, Gpio::BAJO);
-Gpio fil7(Gpio::PORT0,  8, Gpio::PULLUP, Gpio::ENTRADA, Gpio::BAJO);
+Gpio fil0(Gpio::PORT0, 4, Gpio::PULLUP, Gpio::ENTRADA, Gpio::BAJO);  // ret — filas
+Gpio fil1(Gpio::PORT0,  28, Gpio::PULLUP, Gpio::ENTRADA, Gpio::BAJO);
+Gpio fil2(Gpio::PORT0,  8, Gpio::PULLUP, Gpio::ENTRADA, Gpio::BAJO);
+Gpio fil3(Gpio::PORT0,  31, Gpio::PULLUP, Gpio::ENTRADA, Gpio::BAJO);
+Gpio fil4(Gpio::PORT0,  29, Gpio::PULLUP, Gpio::ENTRADA, Gpio::BAJO);
+Gpio fil5(Gpio::PORT0,  27, Gpio::PULLUP, Gpio::ENTRADA, Gpio::BAJO);
+Gpio fil6(Gpio::PORT0,  26, Gpio::PULLUP, Gpio::ENTRADA, Gpio::BAJO);
+Gpio fil7(Gpio::PORT0,  9, Gpio::PULLUP, Gpio::ENTRADA, Gpio::BAJO);
 // Arrays terminados en nullptr — así la clase sabe cuántos hay
 Gpio* scans[]   = { &col0, &col1, &col2, &col3, &col4, nullptr };
 Gpio* returns[] = { &fil0, &fil1, &fil2, &fil3, &fil4, &fil5, &fil6, &fil7, nullptr };
@@ -97,5 +97,14 @@ void Inicializar ( void )
 	DacConfig();
 	AdcConfig();
 
+	// Columnas del teclado en open-drain (bit OD = 10 del IOCON): la columna activa
+	// tira a BAJO y las demas quedan flotando, asi dos teclas apretadas en la misma
+	// fila no cortocircuitan una salida en ALTO con otra en BAJO.
+	// P0.10 y P0.11 ya son open-drain por hardware (pines I2C).
+	// Indices IOCON: PIO1_0 = 0x090/4 = 36, PIO1_1 = 0x094/4 = 37, PIO1_2 = 0x098/4 = 38
+//	SYSCON->SYSAHBCLKCTRL0 |= (1 << 18);		// clock del IOCON
+	IOCON->PIO[36] |= (1 << 10);			// P1.0 (col2)
+	IOCON->PIO[37] |= (1 << 10);			// P1.1 (col0)
+	IOCON->PIO[38] |= (1 << 10);			// P1.2 (col3)
 
 }

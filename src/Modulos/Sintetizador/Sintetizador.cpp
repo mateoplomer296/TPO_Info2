@@ -37,19 +37,48 @@ static uint32_t ratioConHisteresis(uint16_t raw, uint32_t ratioActual)
 	return nuevo;
 }
 
+// ---------------------------------------------------------------------
+// Indice de modulacion FM a partir del pote (0..4095) -> 0.0 .. FM_INDICE_MAX
+// en punto fijo Q8 (256 = indice 1.0). Con el pote en 0 la FM se apaga y
+// queda la onda pura; indices de 1 a 5 ya cambian mucho el timbre.
+// ---------------------------------------------------------------------
+#define FM_INDICE_MAX  8
+
+#define OCTAVA_MIN    -2
+#define OCTAVA_MAX     2
+#define FREC_MOD_MAX   11000000   // mHz: tope del modulador, justo debajo de Nyquist
+
+// Canal del ADC (getParam) de cada pote. Para reordenar los potes fisicos
+// alcanza con cambiar estos numeros.
+#define POT_ATTACK     3
+#define POT_DECAY      2
+#define POT_SUSTAIN    1
+#define POT_RELEASE    4
+#define POT_VOLUMEN    5
+#define POT_FM         6
+#define POT_RATIO      7
+
+static int32_t indiceFM(uint16_t pot)
+{
+	return (int32_t)(((uint32_t)pot * (FM_INDICE_MAX * 256)) / 4095);
+}
+
 Sintetizador::Sintetizador(Teclado& t, ADCScanner& s,Lcd& lcd) :
 	m_estado(STANDALONE), m_teclado(t), m_scanner(s), m_LCD(lcd),
     m_sine(440000, 512), m_square(440000, 512),
     m_saw(440000, 512),  m_tri(440000, 512),
     m_modOsc(880000, 512),
     m_onda(0), m_adsr(0), m_frecBase(440000),
-	m_phaseIncBase(0), m_ratio(2), m_fmIndice(0), m_modo(0)
+	m_phaseIncBase(0), m_ratio(2), m_fmIndice(0), m_fmProfundidad(0), m_modo(0)
 {
 	m_ondas[0] = &m_sine;
 	m_ondas[1] = &m_square;
 	m_ondas[2] = &m_saw;
 	m_ondas[3] = &m_tri;
 	m_osc = m_ondas[0];
+	m_teclaSonando = NO_KEY;
+	m_octava = 0;
+	m_notaBase = 440000;
 	m_lcdTicks = 0;
 	m_lcdRefresh = 0;
 	m_msgNombre = "";
@@ -57,8 +86,30 @@ Sintetizador::Sintetizador(Teclado& t, ADCScanner& s,Lcd& lcd) :
 	m_valoresListo = false;
 	memset(m_potPrev, 0, sizeof(m_potPrev));
 	memset(m_lcdPrev, 0, sizeof(m_lcdPrev));
+	// Envolvente del modulador con valores utiles de arranque. Si no, queda con
+	// los defaults del ADSR (incremento 1 por sample = ~23 s de attack) y la
+	// FM no se oye hasta que alguien edite la envolvente MOD con los potes.
+	m_mod.setAttack(0);      // 10 ms
+	m_mod.setDecay(0);       // 10 ms
+	m_mod.setSustain(4095);  // 100 %
+	m_mod.setRelease(400);   // ~500 ms
+	m_mod.setVolumen(4095);  // 100 %
+
 	InstalarPerifericoTemporizado(this);
 }
+// ---------------------------------------------------------------------
+// FM: desviacion de frecuencia = indice * frecuencia del modulador * mod(t)
+//   desviacion = mod_sample/512 * (m_fmIndice/256) * phaseIncMod
+//              = mod_sample * (m_fmIndice * phaseIncMod) / 2^17
+// Se precalcula m_fmProfundidad = (m_fmIndice * phaseIncMod) >> 24 (64 bits,
+// aca en el loop principal) y en la ISR queda mod_sample * m_fmProfundidad << 7.
+// Maximo: 2048 * 1,6e9 >> 24 = ~190000 -> mod_sample * eso entra en 32 bits.
+// ---------------------------------------------------------------------
+void Sintetizador::actualizarProfundidadFM()
+{
+	m_fmProfundidad = (int32_t)(((uint64_t)(uint32_t)m_fmIndice * m_modOsc.getPhaseInc()) >> 24);
+}
+
 void Sintetizador::ejecutar()
 {
 	atenderTeclado();    // en cualquier estado se puede tocar
@@ -69,6 +120,7 @@ void Sintetizador::ejecutar()
 		case REMOTE:     estadoRemote();     break;
 	}
 
+	actualizarProfundidadFM();   // indice o frecuencia del modulador pueden haber cambiado
 	actualizarLCD();
 }
 //void Sintetizador::cambiarEstado(Estado nuevo)
@@ -91,18 +143,24 @@ void Sintetizador::atenderTeclado()
 	  uint8_t tecla  = m_teclado.GetKey();
 	  uint8_t teclaSuelta = m_teclado.GetKeyReleased();
 
-	if(tecla != NO_KEY && tecla < 32)
-		{
-		  m_frecBase = NOTAS[tecla];
-		  aplicarFrecuencia();
-		  m_car.noteOn();
-		  m_mod.noteOn();
-		}
-
-	if(teclaSuelta != NO_KEY)
+	// Primero el release y despues el press: si llegan los dos en la misma pasada
+	// (se paso de una tecla a otra) la nota nueva no se tiene que cortar.
+	// Ademas solo se apaga si se solto la tecla que esta sonando.
+	if(teclaSuelta != NO_KEY && teclaSuelta == m_teclaSonando)
 		{
 			m_car.noteOff();
 			m_mod.noteOff();
+			m_teclaSonando = NO_KEY;
+		}
+
+	if(tecla != NO_KEY && tecla < 32)
+		{
+		  m_notaBase = NOTAS[tecla];
+		  m_frecBase = conOctava(m_notaBase);
+		  aplicarFrecuencia();
+		  m_car.noteOn();
+		  m_mod.noteOn();
+		  m_teclaSonando = tecla;
 		}
 	if(tecla != NO_KEY && tecla >= 32 && tecla < 40) //botones
 		{
@@ -145,65 +203,82 @@ void Sintetizador::atenderBotones(uint8_t boton)
 	case 33: //Editar ADSR carrier/modulador
 		m_adsr = (m_adsr + 1) % 2;
 		break;
-	case 34: //Preset anterior
-
-		break;
-	case 35: //Preset siguiente
-
-		break;
-	case 36: //Guardar preset actual
-
-		break;
-	case 37: //Modo Standalone/Remoto
+	case 34: //Modo Standalone/Remoto
 		m_modo = (m_modo + 1) % 2;
-		if(m_modo == 0)
-		{
-			m_valoresListo = false;
-			m_estado = STANDALONE;
-		}
-		else
-		{
-			m_estado = REMOTE;
-			iniciarRemoteUart();
-		}
+				if(m_modo == 0)
+				{
+					m_valoresListo = false;
+					m_estado = STANDALONE;
+				}
+				else
+				{
+					m_estado = REMOTE;
+					iniciarRemoteUart();
+				}
+		break;
+	case 35: //Preset anterior
+
+		break;
+	case 36: //Preset siguiente
+
+		break;
+	case 37:  //Guardar preset actual
+
 		break;
 
-	case 38:
-		break;
-	case 39:
+	case 38: // octava abajo
+	case 39: // octava arriba
+		if(boton == 38 && m_octava > OCTAVA_MIN) m_octava--;
+		if(boton == 39 && m_octava < OCTAVA_MAX) m_octava++;
+		// si hay una nota sonando, cambia de octava en el momento
+		m_frecBase = conOctava(m_notaBase);
+		aplicarFrecuencia();
 		break;
 	}
+}
+
+// Aplica el desplazamiento de octava: cada octava duplica (o divide a la mitad) la frecuencia
+uint32_t Sintetizador::conOctava(uint32_t frec) const
+{
+	if(m_octava >= 0)
+		return frec << m_octava;
+	return frec >> (-m_octava);
 }
 void Sintetizador::estadoStandalone()//ignorar uart, valores adsr por pots
 {
 	if(m_adsr == 0)
 	{
-		m_car.setAttack(m_scanner.getParam(1));
-		m_car.setDecay(m_scanner.getParam(2));
-		m_car.setSustain(m_scanner.getParam(3));
-		m_car.setRelease(m_scanner.getParam(4));
-		m_car.setVolumen(m_scanner.getParam(5));
+		m_car.setAttack(m_scanner.getParam(POT_ATTACK));
+		m_car.setDecay(m_scanner.getParam(POT_DECAY));
+		m_car.setSustain(m_scanner.getParam(POT_SUSTAIN));
+		m_car.setRelease(m_scanner.getParam(POT_RELEASE));
+		m_car.setVolumen(m_scanner.getParam(POT_VOLUMEN));
 	}
 	else
 	{
-		m_mod.setAttack(m_scanner.getParam(1));
-		m_mod.setDecay(m_scanner.getParam(2));
-		m_mod.setSustain(m_scanner.getParam(3));
-		m_mod.setRelease(m_scanner.getParam(4));
-		m_mod.setVolumen(m_scanner.getParam(5));
+		m_mod.setAttack(m_scanner.getParam(POT_ATTACK));
+		m_mod.setDecay(m_scanner.getParam(POT_DECAY));
+		m_mod.setSustain(m_scanner.getParam(POT_SUSTAIN));
+		m_mod.setRelease(m_scanner.getParam(POT_RELEASE));
+		m_mod.setVolumen(m_scanner.getParam(POT_VOLUMEN));
 	}
 
-	m_fmIndice = 500000 + (((uint32_t)m_scanner.getParam(6) * 1000000) / 4095);
-	m_ratio = ratioConHisteresis(m_scanner.getParam(7), m_ratio); 	//ratio y fmindice se manejan siempre
+	m_fmIndice = indiceFM(m_scanner.getParam(POT_FM));
+	uint32_t ratio = ratioConHisteresis(m_scanner.getParam(POT_RATIO), m_ratio); 	//ratio y fmindice se manejan siempre
+	if(ratio != m_ratio)
+	{
+		m_ratio = ratio;
+		aplicarFrecuencia();   // el modulador cambia de frecuencia en el momento, no recien en la proxima nota
+	}
 
 	// valores para el LCD
-	m_valores[0] = m_scanner.getParam(1);
-	m_valores[1] = m_scanner.getParam(2);
-	m_valores[2] = m_scanner.getParam(3);
-	m_valores[3] = m_scanner.getParam(4);
+	m_valores[0] = m_scanner.getParam(POT_ATTACK);
+	m_valores[1] = m_scanner.getParam(POT_DECAY);
+	m_valores[2] = m_scanner.getParam(POT_SUSTAIN);
+	m_valores[3] = m_scanner.getParam(POT_RELEASE);
 	m_valores[4] = m_ratio;
-	m_valores[5] = m_scanner.getParam(6);
-	m_valores[6] = m_scanner.getParam(5);
+	m_valores[5] = m_scanner.getParam(POT_FM);
+	m_valores[6] = m_scanner.getParam(POT_VOLUMEN);
 
 	detectarCambio();
 }
@@ -215,7 +290,12 @@ void Sintetizador::aplicarFrecuencia()
 {
 	m_osc->setFreq(m_frecBase);
 	m_phaseIncBase = Oscilador::freqToPhaseInc(m_frecBase);
-	m_modOsc.setFreq(m_frecBase * m_ratio);
+	// El modulador no puede pasar de Nyquist (11025 Hz): con octava +2 y ratio 8
+	// llegaria a ~33 kHz y el phaseInc no entra en 32 bits
+	uint32_t frecMod = m_frecBase * m_ratio;
+	if(frecMod > FREC_MOD_MAX)
+		frecMod = FREC_MOD_MAX;
+	m_modOsc.setFreq(frecMod);
 }
 void Sintetizador::siguienteOnda()
 {
@@ -229,10 +309,13 @@ uint16_t Sintetizador::generarSample()
 	m_car.update();
 	m_mod.update();
 
+	// FM: desviacion = mod_sample * m_fmProfundidad << 7   (ver actualizarProfundidadFM)
+	// Solo aritmetica de 32 bits: esto corre en la ISR de audio a 22 kHz.
+	// La cuenta se hace en uint32 a proposito: el acumulador de fase es modulo 2^32.
 	int32_t mod_sample = (int32_t)m_modOsc.nextSample(m_mod.getAmplitud()) - 512;
-	int32_t desviacion = ((int32_t)((int64_t)mod_sample * (int32_t)m_fmIndice) >> 9);
+	uint32_t desviacion = (uint32_t)(mod_sample * m_fmProfundidad) << 7;
 
-	m_osc->setPhaseInc((uint32_t)((int32_t)m_phaseIncBase + desviacion));
+	m_osc->setPhaseInc(m_phaseIncBase + desviacion);
 	return m_osc->nextSample(m_car.getAmplitud());
 }
 void Sintetizador::ticksLCD()
@@ -242,28 +325,7 @@ void Sintetizador::ticksLCD()
     if(m_lcdRefresh > 0)
         m_lcdRefresh--;
 }
-/*
-void Sintetizador::actualizarLCD()
-{
-	static const char* const onda[] = { "SEN", "CUA", "SIE", "TRI" };
-	static const char* const modo[] = { "STANDALONE ", "REMOTE "};
-	char l0[LCD_LINE_SIZE+1]; // linea 0
-	char l1[LCD_LINE_SIZE+1]; // linea 1
 
-	if(m_estado == STANDALONE)
-	{
-		snprintf(l0, LCD_LINE_SIZE, "%s %s", modo[0], onda[m_onda]);
-		m_LCD.Set(l0, 0, 0);
-	}
-	else
-	{
-		snprintf(l0, LCD_LINE_SIZE, "%s %s", modo[1], onda[m_onda]);
-		m_LCD.Set(l0, 0, 0);
-	}
-
-	if(m_lcdTicks > 0)
-}
-*/
 void Sintetizador::actualizarLCD()
 {
     static const char* const onda[] = { "SEN", "CUA", "SIE", "TRI" };
@@ -284,7 +346,11 @@ void Sintetizador::actualizarLCD()
         snprintf(tmp, sizeof(tmp), "%s: %u", m_msgNombre, (unsigned)m_msgValor);
     else
         tmp[0] = '\0';
-    snprintf(l1, sizeof(l1), "%-16s", tmp);
+    // Linea 1: mensaje del pote a la izquierda (12 caracteres) y, fijo a la
+    // derecha, que envolvente estan editando los potes: CAR o MOD
+    // Linea 1 (16 caracteres): "Att: 4095 +1 CAR"
+    //   mensaje del pote (9) + octava (2) + envolvente que se edita (3)
+    snprintf(l1, sizeof(l1), "%-9.9s %+d %s", tmp, (int)m_octava, (m_adsr == 0) ? "CAR" : "MOD");
 
     // m_lcdPrev solo se actualiza si la linea realmente se encolo;
     // si el buffer estaba lleno se reintenta en el proximo refresco
@@ -306,7 +372,8 @@ void Sintetizador::remoteTecla(uint8_t id, uint16_t valor)
 		return;
 	if(valor != 0 && id < 32)// la tecla esta presionada valor =1
 	{
-		m_frecBase = NOTAS[id];
+		m_notaBase = NOTAS[id];
+		m_frecBase = conOctava(m_notaBase);
 		aplicarFrecuencia();
 		m_car.noteOn();
 		m_mod.noteOn();
@@ -344,7 +411,7 @@ void Sintetizador::remotePote(uint8_t id, uint16_t valor)
 			aplicarFrecuencia();
 			break;
 		case 5: // FM
-			m_fmIndice = 500000 + (((uint32_t)valor * 1000000) / 4095);
+			m_fmIndice = indiceFM(valor);
 			break;
 		case 6: // Volumen
 			m_car.setVolumen(valor);

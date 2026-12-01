@@ -1,0 +1,655 @@
+==========================================================================================
+  SINTETIZADOR FM - LPC845
+  Documentación técnica: sonido, osciladores, envolventes, teclado y clase Sintetizador
+==========================================================================================
+
+ÍNDICE
+  1. Visión general del sistema
+  2. Cómo se genera el sonido: CTIMER + DAC
+  3. Osciladores
+  4. Síntesis FM (modulación de frecuencia)
+  5. Envolventes ADSR
+  6. Lectura de potenciómetros (ADCScanner)
+  7. Teclado matricial (clase Teclado) y cambios realizados
+  8. Clase Sintetizador: explicación de cada función
+  9. Mapa de botones, potes y LCD
+ 10. Observaciones y pendientes
+
+
+==========================================================================================
+1. VISIÓN GENERAL DEL SISTEMA
+==========================================================================================
+
+El programa tiene tres "ritmos" de ejecución distintos que conviven:
+
+  a) Interrupción del CTIMER (22050 veces por segundo, prioridad máxima)
+     -> Genera UNA muestra de audio y la escribe en el DAC.
+        Es lo único que tiene que ser rápido y puntual: si se atrasa, el audio
+        se distorsiona; si tarda más que el período (~45 us), el micro queda
+        encerrado en la interrupción y deja de hacer todo lo demás.
+
+  b) SysTick (cada 1 ms)
+     -> Llama al Scheduler(), que recorre todos los "PerifericoTemporizado"
+        registrados y ejecuta su HandlerDelPeriferico():
+          - Teclado       : escanea la matriz y hace el antirrebote.
+          - ADCScanner    : lee los 7 potes, los filtra y lanza otra conversión.
+          - Sintetizador  : descuenta los contadores de tiempo del LCD.
+          - Lcd / Uart    : manejo de sus buffers.
+
+  c) Loop principal (while(1) en main.cpp)
+     -> Llama a Synth.ejecutar() todo el tiempo. Acá se hace todo lo "lento":
+        atender teclas y botones, leer potes y convertirlos en parámetros,
+        cálculos con divisiones o 64 bits, y actualizar el LCD.
+
+Regla de diseño que se respeta en todo el proyecto:
+  La interrupción de audio SOLO hace sumas, multiplicaciones de 32 bits y lecturas
+  de tabla. Todo lo caro (divisiones, 64 bits, conversiones de frecuencia) se
+  precalcula en el loop principal y se le deja "listo" a la interrupción en
+  variables (m_phaseIncBase, m_fmProfundidad, incrementos del ADSR, etc.).
+
+
+==========================================================================================
+2. CÓMO SE GENERA EL SONIDO: CTIMER + DAC
+==========================================================================================
+
+2.1 Frecuencia de muestreo
+--------------------------
+  SAMPLE_RATE = 22050 Hz  (definido en Oscilador.h)
+
+  El CTIMER cuenta a 30 MHz (reloj del sistema). En InicializarTimerAudio():
+
+    MR0 = (30.000.000 / 22050) - 1 = 1359
+
+    MCR: bit 0 -> genera interrupción cuando el contador llega a MR0
+         bit 1 -> resetea el contador en ese momento (cuenta periódica)
+
+  Resultado: una interrupción cada 1360 ciclos = 22058,8 Hz reales
+  (0,04 % de diferencia con 22050, inaudible).
+
+  La interrupción del CTIMER se habilita en el NVIC (bit 23 de ISER) y se le da
+  la prioridad MÁXIMA, para que nada la demore (ni siquiera el SysTick).
+
+  Presupuesto de tiempo: 1360 ciclos por muestra. Todo lo que hace la ISR
+  (dos ADSR, dos osciladores, la FM y el DAC) tiene que entrar ahí con margen.
+
+2.2 Cadena de llamadas en cada muestra
+--------------------------------------
+  CTIMER0_IRQHandler()            (Ctimer.cpp)
+     limpia la bandera de interrupción (CTIMER->IR)
+     llama al callback registrado con CTimer_SetHandler()
+        -> CallbackAudio()        (main.cpp)
+             DacWrite( Synth.generarSample() )
+
+  Se usa un puntero a función (CTimer_SetHandler) para que el driver del timer
+  no dependa del sintetizador: el main le "pasa" qué hacer en cada tick.
+
+2.3 El DAC
+----------
+  DAC de 10 bits: valores 0..1023 -> 0..3,3 V.
+  DacWrite(valor) escribe en DAC0->CR desplazado 6 lugares (bits 6 a 15).
+
+  El "silencio" es 512 (mitad de escala = 1,65 V). La onda se mueve alrededor
+  de ese valor. Por eso a la salida hay 1,65 V de continua: para conectar un
+  amplificador conviene un capacitor de acople en serie y un divisor para bajar
+  el nivel (la salida completa son 3,3 V pico a pico, demasiado para la entrada
+  de un amplificador chico, que satura).
+
+
+==========================================================================================
+3. OSCILADORES
+==========================================================================================
+
+3.1 Idea: oscilador por acumulador de fase (DDS)
+------------------------------------------------
+  Cada oscilador tiene:
+    m_phaseAcc : acumulador de fase de 32 bits. 0 = inicio del ciclo,
+                 2^32 = fin del ciclo (da la vuelta solo por overflow).
+    m_phaseInc : cuánto avanza la fase en cada muestra.
+
+  En cada muestra:
+    m_phaseAcc += m_phaseInc;
+    muestra = lookupShape(m_phaseAcc, amplitud);
+
+  La frecuencia depende sólo de m_phaseInc:
+
+    phaseInc = frecuencia * 2^32 / SAMPLE_RATE
+
+  Ejemplo: La 440 Hz -> 440 * 4294967296 / 22050 = 85.704.562
+
+  freqToPhaseInc(freq_mHz) hace esa cuenta en 64 bits. Las frecuencias se
+  manejan en MILIHERTZ (440000 = 440 Hz) para tener decimales sin usar float.
+  Esta función tiene una división de 64 bits: es cara, por eso se usa sólo
+  desde el loop principal (setFreq), nunca dentro de la interrupción.
+  Desde la interrupción se usa setPhaseInc(), que sólo asigna el valor.
+
+  El overflow del acumulador es intencional: al pasar de 0xFFFFFFFF vuelve a
+  0, que es exactamente "empezar otro ciclo".
+
+3.2 Clase base Oscilador
+------------------------
+  Oscilador es abstracta: define el acumulador, nextSample(), setFreq(),
+  setPhaseInc(), getPhaseInc() y freqToPhaseInc().
+  Cada forma de onda hereda e implementa lookupShape(fase, amplitud), que
+  traduce la fase (0..2^32) en un valor de salida.
+
+  amplitud: 0..512 (la entrega la envolvente ADSR).
+
+3.3 Formas de onda
+------------------
+  Sineosc (senoidal)
+    - Tabla de 256 valores calculada UNA sola vez al arrancar (buildTable, con
+      sin() en float; la tabla es estática y compartida por todas las senoidales).
+    - Índice = 8 bits más altos de la fase (phase >> 24).
+    - El valor de tabla (0..1023) se centra en 0, se multiplica por la
+      amplitud, se divide por 512 (>> 9) y se vuelve a centrar en 512.
+      => la senoidal queda SIEMPRE centrada en 512 sin importar el volumen.
+
+  Squareosc (cuadrada)
+    - El bit más alto de la fase dice en qué mitad del ciclo estamos:
+      (phase >> 31) * amplitud  -> 0 o amplitud.
+
+  Sawosc (diente de sierra)
+    - La fase misma es una rampa: (phase * amplitud) >> 32 -> 0..amplitud.
+
+  Triosc (triangular)
+    - En la segunda mitad del ciclo se invierte la fase (~phase), así sube y
+      baja: resultado 0..amplitud.
+
+  (Ver observación en la sección 10: cuadrada, sierra y triangular van de 0 a
+   amplitud en vez de estar centradas en 512 como la senoidal.)
+
+3.4 Osciladores dentro del Sintetizador
+---------------------------------------
+  m_sine, m_square, m_saw, m_tri : las 4 formas de onda de la PORTADORA.
+  m_osc                          : puntero a la que está seleccionada.
+  m_modOsc                       : senoidal MODULADORA de la FM.
+
+  Cada oscilador guarda su propio phaseInc; por eso al cambiar de onda se
+  vuelve a llamar a aplicarFrecuencia().
+
+3.5 Cambios realizados en los osciladores
+-----------------------------------------
+  Las clases de osciladores NO se modificaron. Los cambios de sonido se
+  hicieron en la clase Sintetizador (sección 4): la fórmula de la FM, el tope
+  de frecuencia del modulador y la eliminación de cálculos de 64 bits en la
+  interrupción.
+
+
+==========================================================================================
+4. SÍNTESIS FM (MODULACIÓN DE FRECUENCIA)
+==========================================================================================
+
+4.1 Concepto
+------------
+  Hay dos osciladores:
+    PORTADORA (carrier, "CAR")  : la que se escucha. Frecuencia = la nota.
+    MODULADORA (modulator, "MOD"): no se escucha directo; mueve la frecuencia
+                                   de la portadora hacia arriba y abajo.
+
+  frecuencia_portadora(t) = f_nota + desviación * mod(t)
+
+  Si la moduladora es lenta se oye un vibrato. Si es rápida (del orden de la
+  nota), ya no se percibe como vibrato sino como un CAMBIO DE TIMBRE: aparecen
+  armónicos nuevos (sonidos metálicos, de campana, de bronce...).
+
+  Dos parámetros controlan el timbre:
+    RATIO  : f_moduladora = f_nota * ratio   (1..8, pote de ratio)
+             Ratios enteros -> sonidos armónicos (musicales).
+    ÍNDICE : cuánta desviación hay, relativa a la frecuencia de la moduladora
+             (0..8, pote de FM). 0 = onda pura; más índice = más brillo.
+
+4.2 Fórmula usada
+-----------------
+  desviación = índice * f_moduladora * mod(t)          (mod(t) entre -1 y 1)
+
+  Hacer la desviación proporcional a f_moduladora (y no un valor fijo) hace
+  que el timbre sea parecido en notas graves y agudas: es como lo hacen los
+  sintetizadores FM clásicos.
+
+  En unidades de phaseInc y punto fijo:
+    mod_sample   : -512..511   (moduladora, ya multiplicada por su envolvente)
+    m_fmIndice   : índice en Q8 (256 = 1,0; máximo 8 * 256 = 2048)
+    phaseIncMod  : phaseInc de la moduladora
+
+    desviación = mod_sample/512 * m_fmIndice/256 * phaseIncMod
+               = mod_sample * (m_fmIndice * phaseIncMod) / 2^17
+
+4.3 Por qué se precalcula m_fmProfundidad
+-----------------------------------------
+  (m_fmIndice * phaseIncMod) necesita 64 bits. El Cortex-M0+ no multiplica en
+  64 bits por hardware: lo hace con una rutina de biblioteca, lenta. Cuando
+  esa cuenta estaba dentro de la interrupción, la ISR pasó a tardar más que
+  el período de muestreo y el micro se colgaba (LCD y teclado muertos).
+
+  Solución: en el loop principal (actualizarProfundidadFM) se calcula
+
+    m_fmProfundidad = (m_fmIndice * phaseIncMod) >> 24       (64 bits, sin apuro)
+
+  y en la interrupción queda sólo aritmética de 32 bits:
+
+    desviación = (mod_sample * m_fmProfundidad) << 7
+
+  (>> 24 y después << 7 equivale a dividir por 2^17.)
+  Valores máximos: m_fmProfundidad ~ 262.000; por 512 = 134 millones -> entra
+  en 32 bits sin overflow.
+
+  La suma phaseIncBase + desviación se hace en uint32 a propósito: si da la
+  vuelta, es lo mismo que hace el acumulador de fase (todo es módulo 2^32).
+
+4.4 Envolvente de la moduladora
+-------------------------------
+  La moduladora tiene su propio ADSR (m_mod). Su amplitud escala mod_sample,
+  o sea que la envolvente de la MOD controla CUÁNTA FM hay en el tiempo:
+  por ejemplo, attack rápido y decay corto en la MOD dan un "ataque" brillante
+  que después se suaviza (típico sonido de piano eléctrico / campana).
+
+4.5 Tope de frecuencia de la moduladora
+---------------------------------------
+  Con octava +2 y ratio 8 la moduladora llegaría a ~33 kHz: por encima de la
+  frecuencia de Nyquist (22050 / 2 = 11025 Hz) y además su phaseInc no entra
+  en 32 bits. aplicarFrecuencia() la limita a FREC_MOD_MAX = 11 kHz.
+
+
+==========================================================================================
+5. ENVOLVENTES ADSR
+==========================================================================================
+
+5.1 Concepto
+------------
+  La envolvente es la "forma del volumen" de una nota en el tiempo:
+
+   amplitud
+      ^
+  vol |      /\
+      |     /  \______________ sustain
+      |    /                  \
+      |   /                    \
+      |  /                      \
+      +--------------------------------> tiempo
+        |A |D |      S          |R |
+     noteOn                  noteOff
+
+  ATTACK  : desde la amplitud actual sube hasta el volumen.
+  DECAY   : baja desde el volumen hasta el nivel de sustain.
+  SUSTAIN : se mantiene mientras la tecla esté apretada.
+  RELEASE : al soltar la tecla baja hasta 0.
+  SILENCIO: amplitud 0.
+
+5.2 Implementación (clase ADSR)
+-------------------------------
+  Es una máquina de estados (enum Estados) que avanza en update(), llamado en
+  CADA MUESTRA desde generarSample() (22050 veces por segundo).
+
+  Escala interna: m_amplitudActual va de 0 a 512.000 (512 * 1000).
+  Se trabaja 1000 veces más grande para poder sumar incrementos pequeños sin
+  perder resolución (los "decimales" quedan en los 3 últimos dígitos).
+  getAmplitud() divide por 1000 y limita a 512: ese es el valor que recibe
+  el oscilador como amplitud.
+
+  update():
+    SILENCIO : amplitud = 0
+    ATTACK   : suma m_incAttack; al llegar a m_volumen pasa a DECAY
+    DECAY    : resta m_decDecay; al llegar a m_nivSustain pasa a SUSTAIN
+    SUSTAIN  : amplitud = m_nivSustain
+    RELEASE  : resta m_decRelease; al llegar a 0 pasa a SILENCIO
+
+  noteOn()  : pasa a ATTACK. NO pone la amplitud en 0: si la nota anterior
+              todavía sonaba, el attack arranca desde donde estaba (evita clics).
+  noteOff() : pasa a RELEASE.
+
+5.3 Setters (se llaman desde el loop principal con el valor del pote 0..4095)
+-----------------------------------------------------------------------------
+  setAttack / setDecay / setRelease:
+     tiempo = 10 ms .. 5000 ms (lineal con el pote)
+     incremento por muestra = 512.000 / (tiempo_ms * 22)
+     (22 = muestras por milisegundo). Si da 0 se fuerza a 1.
+     Las divisiones están acá y no en update(): la ISR sólo suma o resta.
+
+  setVolumen:
+     m_volumen = pote * 512.000 / 4095
+
+  setSustain (CAMBIO REALIZADO):
+     Antes: el sustain era un nivel absoluto (0..512.000), independiente del
+     volumen; entonces el pote de volumen sólo afectaba al pico del attack y
+     la nota sostenida no cambiaba de volumen.
+     Ahora: el sustain es una FRACCIÓN del volumen (0 % .. 100 %).
+       m_sustainPot guarda el valor crudo del pote y recalcularSustain() hace
+       m_nivSustain = m_volumen * m_sustainPot / 4095
+     setVolumen() también llama a recalcularSustain(), así el pote de volumen
+     afecta a toda la nota.
+
+5.4 Dos envolventes
+-------------------
+  m_car : envolvente de la PORTADORA -> volumen de lo que se escucha.
+  m_mod : envolvente de la MODULADORA -> cantidad de FM en el tiempo.
+
+  El botón 33 elige cuál de las dos editan los potes de A, D, S, R y volumen
+  (el LCD muestra CAR o MOD).
+
+  CAMBIO REALIZADO: al construir el Sintetizador, la envolvente MOD se
+  inicializa con valores útiles (attack 10 ms, decay 10 ms, sustain 100 %,
+  release ~500 ms, volumen 100 %). Antes quedaba con los valores por defecto
+  del ADSR (incremento 1 por muestra = ~23 segundos de attack), así que la FM
+  prácticamente no se escuchaba si nunca se editaba la envolvente MOD.
+
+
+==========================================================================================
+6. LECTURA DE POTENCIÓMETROS (ADCScanner)
+==========================================================================================
+
+  El ADC convierte 7 canales (1 a 7) en una secuencia. Cada 1 ms (SysTick):
+    1) lee los resultados de la conversión anterior,
+    2) los filtra,
+    3) dispara una conversión nueva (START de la secuencia A).
+
+  CAMBIO REALIZADO - filtro y zona muerta:
+    Antes getParam() devolvía la lectura cruda del ADC. El ruido (decenas de
+    cuentas) llegaba directo al índice de FM (el sonido "temblaba") y al LCD
+    (los últimos dígitos cambiaban solos).
+
+    Ahora, para cada canal:
+      - Filtro pasa bajos exponencial:  filtro += crudo - filtro/16
+        (constante de tiempo ~16 ms: saca el ruido sin que se note retardo).
+      - Zona muerta de 8 cuentas (ADC_ZONA_MUERTA): el valor publicado sólo
+        cambia si el pote realmente se movió; los extremos 0 y 4095 se
+        alcanzan igual.
+      - En la primera lectura el filtro se inicializa con ese valor (así los
+        parámetros no arrancan subiendo desde 0).
+
+    getParam(1..7) devuelve el valor ya filtrado.
+
+
+==========================================================================================
+7. TECLADO MATRICIAL (clase Teclado) Y CAMBIOS REALIZADOS
+==========================================================================================
+
+7.1 Funcionamiento
+------------------
+  Matriz de 5 columnas (scan, salidas) x 8 filas (ret, entradas con pull-up).
+    Columnas: col0 P1.0, col1 P0.10, col2 P1.1, col3 P1.2, col4 P0.11
+    Filas   : P0.4, P0.28, P0.8, P0.31, P0.29, P0.27, P0.26, P0.9
+
+  Escaneo: se pone en BAJO una columna por vez; si una tecla de esa columna
+  está apretada, conecta su fila a la columna y la fila se lee en BAJO.
+
+    código de tecla = fila + columna * 8      (0..39)
+      0..31  -> teclas musicales (índice de la tabla NOTAS)
+      32..39 -> botones (columna 4)
+
+  Las columnas están configuradas en OPEN-DRAIN (bit OD del IOCON, en
+  Inicializar.cpp): la columna activa tira a bajo y las demás quedan flotando,
+  así dos teclas apretadas en la misma fila no ponen en corto una salida en
+  alto con otra en bajo. P0.10 y P0.11 son open-drain por hardware (pines I2C)
+  y no tienen pull-up interno.
+
+  HandlerDelPeriferico() (cada 1 ms): TecladoHW() lee la matriz y
+  TecladoSW() hace el antirrebote.
+
+  Antirrebote (TecladoSW):
+    - Una tecla se confirma cuando se lee igual en 5 lecturas seguidas (~5 ms).
+      Ahí se carga m_BufferTeclado (press) y, si había otra tecla confirmada,
+      m_BufferTecladoSuelto (release de la anterior).
+    - Se suelta cuando se lee "ninguna tecla" 4 veces seguidas.
+  GetKey() / GetKeyReleased() devuelven el evento una sola vez y lo borran.
+
+7.2 Problema encontrado: teclado de DOBLE CONTACTO
+--------------------------------------------------
+  El teclado tiene dos contactos por tecla (como los teclados con velocity):
+  con un toque suave cierra uno; apretando fuerte cierra también el segundo.
+  El segundo contacto hace que la fila de la tecla aparezca en bajo también
+  cuando se escanea la columna 0. Como el escaneo se quedaba con la primera
+  detección empezando por col0, una tecla de otra columna apretada fuerte se
+  leía como (col0, misma fila): sonaba la nota de la primera octava y, en los
+  botones, además de su función sonaba una nota.
+
+7.3 Cambios realizados en TecladoHW()
+-------------------------------------
+  a) Espera de asentamiento: después de activar una columna se espera un
+     instante (bucle de 20 vueltas) antes de leer las filas, porque al soltar
+     la columna anterior las líneas suben sólo por el pull-up interno (lento).
+
+  b) Columnas en reposo al terminar: al salir del escaneo (haya o no tecla)
+     se liberan todas las columnas, para que en el tick siguiente no quede
+     ninguna en bajo generando teclas fantasma.
+
+  c) "Rets trabados": antes de escanear se leen las filas con TODAS las
+     columnas liberadas. Una fila que está en bajo en ese momento no la baja
+     ninguna columna, así que no sirve para identificar la tecla y se ignora.
+     Si la última tecla leída tiene su fila trabada, se la sigue reportando
+     (m_UltimaTecla) para que la nota no se corte.
+
+  d) Escaneo completo: se recorren las 5 columnas siempre (sin cortar en la
+     primera detección) y se arma una máscara por columna con las filas en
+     bajo. Después se decide la tecla: primera columna, primera fila, sin
+     contar las filas trabadas.
+
+  e) Variables de DEBUG (temporales, se pueden borrar cuando todo ande):
+     g_dbgTeclaHW, g_dbgConfirmada, g_dbgDetecciones, g_dbgTicks,
+     g_dbgPin0Reposo, g_dbgPin1Reposo, g_dbgPin0Col[5], g_dbgPin1Col[5],
+     g_dbgDir0, g_dbgDir1, g_dbgMascara[5], g_dbgTrabados.
+     Se miran en la vista Expressions del debugger.
+
+7.4 Cambio relacionado en el Sintetizador (atenderTeclado)
+----------------------------------------------------------
+  Cuando el antirrebote pasaba directo de una tecla a otra, en la misma pasada
+  llegaban el press de la nueva y el release de la anterior. Antes se hacía
+  noteOn() y enseguida noteOff(): la nota nueva moría en un milisegundo.
+  Ahora se procesa primero el release y después el press, y sólo se hace
+  noteOff() si la tecla soltada es la que está sonando (m_teclaSonando).
+
+
+==========================================================================================
+8. CLASE SINTETIZADOR: EXPLICACIÓN DE CADA FUNCIÓN
+==========================================================================================
+
+Funciones auxiliares (static, fuera de la clase)
+------------------------------------------------
+  ratioConHisteresis(raw, ratioActual)
+     Convierte el pote (0..4095) en ratio 1..8 dividiendo el rango en 8 bandas
+     de 512 cuentas. Para cambiar de ratio el pote tiene que entrar 60 cuentas
+     (RATIO_HIST) dentro de la banda nueva: así el ruido justo en el borde
+     entre dos bandas no hace saltar el ratio de un valor a otro.
+
+  indiceFM(pot)
+     Convierte el pote (0..4095) en índice de FM en punto fijo Q8:
+     0 .. FM_INDICE_MAX * 256 (0,0 .. 8,0). Con el pote en 0 la FM se apaga.
+
+Constantes
+----------
+  FM_INDICE_MAX = 8        índice de FM máximo
+  OCTAVA_MIN/MAX = -2/+2   rango del desplazamiento de octava
+  FREC_MOD_MAX = 11 kHz    tope de la moduladora (en mHz)
+  POT_ATTACK ... POT_RATIO canal del ADC de cada pote. Para reordenar los
+                           potes físicos alcanza con cambiar estos números.
+
+Constructor Sintetizador(teclado, scanner, lcd)
+-----------------------------------------------
+  Guarda referencias al teclado, al lector de potes y al LCD; crea los 4
+  osciladores de portadora y la moduladora; arma el arreglo m_ondas con las 4
+  formas de onda y selecciona la senoidal; inicializa estado (STANDALONE),
+  octava 0, envolvente editada = CAR, variables del LCD; configura la
+  envolvente de la moduladora con valores útiles (sección 5.4) y se registra
+  como PerifericoTemporizado (para recibir el tick de 1 ms).
+
+ejecutar()   [loop principal]
+---------
+  Es el "main" del sintetizador. En cada vuelta:
+    1. atenderTeclado()            : notas y botones (en cualquier modo)
+    2. según el estado:
+         STANDALONE -> estadoStandalone()  (parámetros desde los potes)
+         REMOTE     -> estadoRemote()      (parámetros desde la UART)
+    3. actualizarProfundidadFM()   : precalcula el factor de FM para la ISR
+    4. actualizarLCD()
+
+atenderTeclado()
+----------------
+  Pide al teclado el último evento de press (GetKey) y de release
+  (GetKeyReleased).
+    - Release: si la tecla soltada es la que suena -> noteOff() en las dos
+      envolventes.
+    - Press de tecla musical (0..31): busca la frecuencia en NOTAS[],
+      le aplica la octava, recalcula frecuencias (aplicarFrecuencia) y hace
+      noteOn() en las dos envolventes.
+    - Press de botón (32..39): atenderBotones().
+
+atenderBotones(boton)
+---------------------
+  32 : siguiente forma de onda (SEN -> CUA -> SIE -> TRI -> SEN ...)
+  33 : alterna qué envolvente editan los potes (CAR / MOD)
+  34 : alterna modo STANDALONE / REMOTE
+  35, 36, 37 : reservados (presets, sin implementar)
+  38 : octava abajo
+  39 : octava arriba
+  Al cambiar de octava se recalcula la frecuencia en el momento, así una nota
+  que está sonando cambia de octava sin volver a tocarla.
+
+conOctava(frec)
+---------------
+  Aplica el desplazamiento de octava a una frecuencia: cada octava hacia
+  arriba duplica la frecuencia (<< 1) y cada octava hacia abajo la divide
+  por 2 (>> 1). Con las 32 teclas y ±2 octavas el rango va de ~44 Hz a ~3,1 kHz.
+
+estadoStandalone()
+------------------
+  Modo autónomo: los parámetros vienen de los potes.
+    - Si se edita CAR (m_adsr == 0): A, D, S, R y volumen van a m_car.
+      Si se edita MOD: van a m_mod.
+    - Índice de FM y ratio se leen siempre. Si el ratio cambió, se llama a
+      aplicarFrecuencia() para que la moduladora cambie en el momento.
+    - Copia los valores a m_valores[] y llama a detectarCambio() para el LCD.
+
+estadoRemote()
+--------------
+  Modo remoto: los potes se ignoran; se procesa la máquina de estados de la
+  UART (MaquinaEstadosUart), que recibe teclas y parámetros desde la PC y
+  llama a remoteTecla() y remotePote().
+
+remoteTecla(id, valor)
+----------------------
+  Igual que una tecla física pero recibida por UART: valor != 0 -> noteOn
+  con la nota NOTAS[id] (con octava); valor == 0 -> noteOff.
+  Sólo actúa en modo REMOTE.
+
+remotePote(id, valor)
+---------------------
+  Parámetro recibido por UART. En remoto los parámetros de envolvente se
+  aplican a las DOS envolventes (CAR y MOD) a la vez.
+    0 attack, 1 decay, 2 sustain, 3 release, 4 ratio, 5 índice FM, 6 volumen.
+  Sólo actúa en modo REMOTE.
+
+iniciarRemoteUart()
+-------------------
+  Se llama al pasar a modo REMOTE; arranca el procesamiento de la UART.
+
+aplicarFrecuencia()
+-------------------
+  Se llama cada vez que cambia la nota, la octava, el ratio o la forma de onda.
+    - Carga la frecuencia de la nota en el oscilador de portadora (setFreq).
+    - Guarda m_phaseIncBase: el phaseInc "sin FM" de la portadora; la ISR le
+      suma la desviación de FM en cada muestra.
+    - Carga la frecuencia de la moduladora = nota * ratio, limitada a 11 kHz.
+  Usa freqToPhaseInc (división de 64 bits): por eso se llama sólo desde el
+  loop principal y nunca desde la interrupción.
+
+siguienteOnda()
+---------------
+  Avanza a la siguiente forma de onda (m_onda 0..3), cambia el puntero m_osc
+  y vuelve a aplicar la frecuencia (cada oscilador guarda su propio phaseInc).
+
+actualizarProfundidadFM()
+-------------------------
+  Precalcula m_fmProfundidad = (índice * phaseInc de la moduladora) >> 24 con
+  aritmética de 64 bits, fuera de la interrupción (ver sección 4.3).
+
+generarSample()   [INTERRUPCIÓN DEL CTIMER, 22050 veces por segundo]
+---------------
+  Genera una muestra de audio:
+    1. Avanza las dos envolventes: m_car.update(), m_mod.update().
+    2. Calcula la moduladora con la amplitud de su envolvente y la centra en
+       0: mod_sample (-512..511).
+    3. desviación = (mod_sample * m_fmProfundidad) << 7
+    4. Carga en la portadora phaseInc = m_phaseIncBase + desviación.
+    5. Devuelve la muestra de la portadora con la amplitud de su envolvente
+       (0..1023, centrada en 512), que CallbackAudio escribe en el DAC.
+  Todo con aritmética de 32 bits: tiene que entrar en ~1360 ciclos.
+
+detectarCambio()
+----------------
+  Compara cada parámetro (m_valores) con el último mostrado (m_valoresPrev).
+  Si alguno cambió más que el umbral (30 cuentas; 1 para el ratio), lo prepara
+  como mensaje para el LCD ("Att: 2048") y lo deja visible TICKS_LCD = 2000 ms.
+  La primera vez sólo toma los valores de referencia, para no mostrar todos
+  los potes al arrancar.
+
+actualizarLCD()
+---------------
+  Arma las dos líneas del LCD (16 caracteres cada una):
+
+    Línea 0:  "STANDALONE SEN  "   modo y forma de onda
+    Línea 1:  "Att: 4095 +1 CAR"   mensaje del pote (9 car.), octava, CAR/MOD
+
+  Para no saturar el LCD (que saca 1 nibble por ms):
+    - Sólo escribe una línea si su texto cambió (compara con m_lcdPrev).
+    - Después de escribir espera LCD_REFRESH_MS = 100 ms antes de volver a
+      escribir.
+    - m_lcdPrev se actualiza sólo si la línea realmente entró en el buffer del
+      LCD; si estaba lleno, se reintenta en el próximo refresco.
+
+ticksLCD()
+----------
+  Llamada cada 1 ms. Descuenta m_lcdTicks (tiempo que queda visible el mensaje
+  del pote) y m_lcdRefresh (tiempo hasta poder volver a escribir el LCD).
+
+HandlerDelPeriferico()
+----------------------
+  Lo llama el Scheduler cada 1 ms (SysTick). Sólo llama a ticksLCD().
+
+
+==========================================================================================
+9. MAPA DE BOTONES, POTES Y LCD
+==========================================================================================
+
+Botones (columna 4 del teclado)
+  32  Forma de onda siguiente
+  33  Potes editan envolvente CAR / MOD
+  34  Modo STANDALONE / REMOTE
+  35  (libre - presets)
+  36  (libre - presets)
+  37  (libre - presets)
+  38  Octava abajo  (mínimo -2)
+  39  Octava arriba (máximo +2)
+
+Potes (canal del ADC -> parámetro)
+  1  Sustain        (POT_SUSTAIN)
+  2  Decay          (POT_DECAY)
+  3  Attack         (POT_ATTACK)
+  4  Release        (POT_RELEASE)
+  5  Volumen        (POT_VOLUMEN)
+  6  Índice de FM   (POT_FM)
+  7  Ratio          (POT_RATIO)
+  (Ordenados físicamente quedan: Attack, Decay, Sustain, Release.)
+
+LCD
+  Línea 0: modo (STANDALONE / REMOTE) y onda (SEN / CUA / SIE / TRI)
+  Línea 1: último pote movido y su valor (2 s), octava (-2..+2), CAR / MOD
+
+
+==========================================================================================
+10. OBSERVACIONES Y PENDIENTES
+==========================================================================================
+
+  - Cuadrada, sierra y triangular generan valores de 0 a "amplitud" en vez de
+    estar centradas en 512 como la senoidal. Su valor medio (continua) cambia
+    con la envolvente: puede producir "golpes" al empezar/terminar las notas y
+    con poco volumen la onda queda pegada abajo de la escala del DAC. Se
+    corrige centrándolas igual que la senoidal: valor - amplitud/2 + 512.
+
+  - Salida de audio al parlante: la salida del DAC (3,3 V pico a pico con
+    1,65 V de continua) satura a un amplificador chico. Conviene un capacitor
+    de acople (1-10 uF) y un divisor o pote de volumen antes del amplificador.
+    Las notas graves exigen mucho recorrido a un parlante chico.
+
+  - Las variables g_dbg... de Teclado.cpp son de diagnóstico y se pueden
+    borrar cuando el teclado esté confirmado.
+
+  - Botones 35, 36 y 37 libres (pensados para presets).
