@@ -123,21 +123,7 @@ void Sintetizador::ejecutar()
 	actualizarProfundidadFM();   // indice o frecuencia del modulador pueden haber cambiado
 	actualizarLCD();
 }
-//void Sintetizador::cambiarEstado(Estado nuevo)
-//{
-//	if(nuevo == m_estado) return;
-//
-//	// Acciones de entrada
-//	if(nuevo == REMOTE)
-//		/* avisar a Qt, desenganchar los pots */;
-//
-//
-//	if(nuevo == STANDALONE)
-//		/* desenganchar los pots para que no salten */;
-//
-//
-//	m_estado = nuevo;
-//}
+
 void Sintetizador::atenderTeclado()
 {
 	  uint8_t tecla  = m_teclado.GetKey();

@@ -47,8 +47,7 @@ extern Teclado teclado;
 
 
 extern Sintetizador Synth;
-//extern Gpio col0;
-//extern Gpio fil0;
+
 
 extern Lcd LCD;
 

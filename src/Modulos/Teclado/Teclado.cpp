@@ -69,34 +69,13 @@ Teclado::~Teclado() {}
 ///***********************************************************************************************************************************
 // *** TABLAS PRIVADAS AL MODULO
 // **********************************************************************************************************************************/
-// ---- DEBUG TEMPORAL: mirar en la vista Expressions del debugger ----
-volatile uint8_t  g_dbgTeclaHW      = NO_KEY;	// ultima lectura cruda distinta de NO_KEY
-volatile uint32_t g_dbgDetecciones  = 0;		// cuantos ticks se leyo alguna tecla
-volatile uint32_t g_dbgTicks        = 0;		// cuantas veces corrio el handler
-volatile uint32_t g_dbgPin0Reposo   = 0;		// GPIO->PIN[0] con todas las columnas en reposo
-volatile uint32_t g_dbgPin1Reposo   = 0;		// GPIO->PIN[1] con todas las columnas en reposo
-volatile uint8_t  g_dbgConfirmada   = NO_KEY;	// ultima tecla confirmada por el antirrebote
-volatile uint32_t g_dbgPin0Col[5];				// GPIO->PIN[0] con la columna i activa
-volatile uint32_t g_dbgPin1Col[5];				// GPIO->PIN[1] con la columna i activa
-volatile uint32_t g_dbgDir0, g_dbgDir1;			// GPIO->DIR[0] y GPIO->DIR[1]
-volatile uint8_t  g_dbgMascara[5];			// rets en bajo (bit j) con la columna i activa
-volatile uint8_t  g_dbgTrabados;				// rets en bajo con todas las columnas liberadas
+
 
 void Teclado::HandlerDelPeriferico ( void )
 {
 	uint8_t  tecla;
-	g_dbgTicks++;
 	tecla = TecladoHW ( );
-	g_dbgPin0Reposo = GPIO->PIN[0];		// TecladoHW deja las columnas en reposo
-	g_dbgPin1Reposo = GPIO->PIN[1];
-	if ( tecla != NO_KEY )
-	{
-		g_dbgTeclaHW = tecla;
-		g_dbgDetecciones++;
-	}
 	TecladoSW ( tecla );
-	if ( m_TeclaConfirmada != NO_KEY )
-		g_dbgConfirmada = m_TeclaConfirmada;
 }
 
 uint8_t Teclado::TecladoHW ( void )
@@ -112,11 +91,9 @@ uint8_t Teclado::TecladoHW ( void )
 		for ( uint8_t j = 0 ; j < m_MaxReturns ; j++ )
 			if ( m_ret[j]->GetPin( ) )
 				retTrabados |= ( 1u << j );
-		g_dbgTrabados = retTrabados;
 
 		// 2) Escaneo COMPLETO: para cada columna guardo que rets ve en bajo
-		//    (bit j = ret j en bajo). No corto en la primera tecla, asi en el
-		//    debugger se ve todo lo que lee el teclado al apretar fuerte.
+		//    (bit j = ret j en bajo).
 		uint32_t mascara[8];
 		for ( uint8_t i = 0 ; i < m_MaxScans ; i++)
 		{
@@ -129,13 +106,6 @@ uint8_t Teclado::TecladoHW ( void )
 			for ( uint8_t j = 0 ; j < m_MaxReturns ; j++)
 				if ( m_ret[j]->GetPin( ) )
 					mascara[i] |= ( 1u << j );
-
-			if ( i < 5 )
-			{
-				g_dbgMascara[i] = mascara[i];		// DEBUG TEMPORAL
-				g_dbgPin0Col[i] = GPIO->PIN[0];
-				g_dbgPin1Col[i] = GPIO->PIN[1];
-			}
 		}
 		// Dejo todas las columnas en reposo
 		for ( uint8_t k = 0 ; k < m_MaxScans ; k++ )
