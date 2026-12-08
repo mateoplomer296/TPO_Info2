@@ -27,7 +27,6 @@
     uint32_t Oscilador::freqToPhaseInc(uint32_t freq_mHz) //milihertz
 	{
 	   // Evitamos overflow de 32 bits operando en 64 bits.
-	   // El compilador del LPC845 soporta uint64_t.
 		return (uint32_t)((((uint64_t)freq_mHz) << 32) / (SAMPLE_RATE * 1000));
 	}
 

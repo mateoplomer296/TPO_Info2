@@ -69,7 +69,8 @@ Sintetizador::Sintetizador(Teclado& t, ADCScanner& s,Lcd& lcd) :
     m_saw(440000, 512),  m_tri(440000, 512),
     m_modOsc(880000, 512),
     m_onda(0), m_adsr(0), m_frecBase(440000),
-	m_phaseIncBase(0), m_ratio(2), m_fmIndice(0), m_fmProfundidad(0), m_modo(0)
+	m_phaseIncBase(0), m_ratio(2), m_fmIndice(0), m_fmProfundidad(0), m_modo(0),
+	m_potPrev{}, m_lcdPrev{}
 {
 	m_ondas[0] = &m_sine;
 	m_ondas[1] = &m_square;
@@ -84,8 +85,9 @@ Sintetizador::Sintetizador(Teclado& t, ADCScanner& s,Lcd& lcd) :
 	m_msgNombre = "";
 	m_msgValor = 0;
 	m_valoresListo = false;
-	memset(m_potPrev, 0, sizeof(m_potPrev));
-	memset(m_lcdPrev, 0, sizeof(m_lcdPrev));
+
+	//	memset(m_potPrev, 0, sizeof(m_potPrev));
+//	memset(m_lcdPrev, 0, sizeof(m_lcdPrev));
 	// Envolvente del modulador con valores utiles de arranque. Si no, queda con
 	// los defaults del ADSR (incremento 1 por sample = ~23 s de attack) y la
 	// FM no se oye hasta que alguien edite la envolvente MOD con los potes.
@@ -295,15 +297,16 @@ uint16_t Sintetizador::generarSample()
 	m_car.update();
 	m_mod.update();
 
-	// FM: desviacion = mod_sample * m_fmProfundidad << 7   (ver actualizarProfundidadFM)
-	// Solo aritmetica de 32 bits: esto corre en la ISR de audio a 22 kHz.
-	// La cuenta se hace en uint32 a proposito: el acumulador de fase es modulo 2^32.
 	int32_t mod_sample = (int32_t)m_modOsc.nextSample(m_mod.getAmplitud()) - 512;
 	uint32_t desviacion = (uint32_t)(mod_sample * m_fmProfundidad) << 7;
 
 	m_osc->setPhaseInc(m_phaseIncBase + desviacion);
 	return m_osc->nextSample(m_car.getAmplitud());
 }
+
+// FM: desviacion = mod_sample * m_fmProfundidad << 7   (ver actualizarProfundidadFM)
+// Solo aritmetica de 32 bits: esto corre en la ISR de audio a 22 kHz.
+// La cuenta se hace en uint32 a proposito: el acumulador de fase es modulo 2^32.
 void Sintetizador::ticksLCD()
 {
     if(m_lcdTicks > 0)

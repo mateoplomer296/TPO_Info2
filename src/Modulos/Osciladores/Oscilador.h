@@ -37,7 +37,7 @@ class Oscilador{
 	// virtual uint16_t nextSample() = 0;
 	inline uint16_t nextSample(uint16_t amplitud)
 	{
-		m_phaseAcc += m_phaseInc;       // Todas las ondas hacen esto
+		m_phaseAcc += m_phaseInc;
 		return lookupShape(m_phaseAcc, amplitud);
 	}
     void setFreq(uint32_t freq_mHz);

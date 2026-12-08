@@ -66,11 +66,10 @@ private:
 	volatile uint32_t m_lcdTicks;
 	volatile uint32_t m_lcdRefresh;   // ms que faltan para poder volver a escribir el LCD
 	uint32_t m_lcdPoteTicks;
-	uint16_t    m_potPrev[8];
+
 	uint16_t m_valoresPrev[7];
 	bool     m_valoresListo;
 	const char* m_msgNombre;
-	char        m_lcdPrev[2][LCD_LINE_SIZE + 1];
 
 	uint8_t m_modo; 	// para alternar standalone y remoto
 	uint8_t m_teclaSonando;	// tecla fisica que esta sonando (NO_KEY si ninguna)
@@ -78,6 +77,8 @@ private:
 	uint32_t m_notaBase;	// frecuencia de la ultima nota tocada, sin octava (mHz)
 	uint32_t conOctava(uint32_t frec) const;
 
+	uint16_t    m_potPrev[8];
+	char        m_lcdPrev[2][LCD_LINE_SIZE + 1];
 
 	const uint32_t NOTAS[32] =
 			{
