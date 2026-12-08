@@ -1,0 +1,388 @@
+===============================================================================
+  EXPLICACIÓN DE Sintetizador::actualizarLCD() Y CAMBIOS EN LA CLASE Lcd
+===============================================================================
+
+Archivos involucrados:
+  - src/Modulos/Sintetizador/Sintetizador.cpp / .h   (actualizarLCD, ticksLCD,
+                                                     detectarCambio)
+  - src/Modulos/LCD/Lcd.cpp / Lcd.h                  (driver del display)
+  - src/Aplicacion/Inicializar.cpp                    (pines del LCD y SysTick)
+
+
+-------------------------------------------------------------------------------
+1. CONTEXTO: CÓMO FUNCIONA EL LCD EN ESTE PROYECTO
+-------------------------------------------------------------------------------
+
+El display es un LCD de 2 líneas x 16 caracteres (controlador HD44780)
+manejado en modo 4 bits. Usa 6 pines (Inicializar.cpp):
+
+    D4 = P0.0   D5 = P0.1   D6 = P0.13   D7 = P0.15   RS = P0.16   EN = P0.18
+
+La clase Lcd NO escribe en el display en el momento en que se la llama.
+Funciona con una cola (buffer circular):
+
+  - Lcd::Set(texto, línea, posición) solo ENCOLA lo que hay que mandar:
+    primero un comando de posición del cursor y después cada carácter.
+    Cada byte se parte en dos "nibbles" (4 bits altos y 4 bits bajos),
+    porque el bus es de 4 bits. Esto se ejecuta en el loop principal (main).
+
+  - Lcd::HandlerDelPeriferico() se ejecuta desde el SysTick cada 1 ms
+    (SysTick_Config(30000) con el clock de 30 MHz => 1 ms). En cada tick
+    saca UN nibble de la cola y lo pone en el bus (D4..D7, RS y un pulso
+    en EN).
+
+Consecuencia importante: el LCD sale a 1 nibble por ms.
+  - Una línea completa = 1 comando de posición + 16 caracteres = 17 bytes
+    = 34 nibbles = 34 ms.
+  - Las dos líneas = 68 ms.
+Si el programa encolara texto más rápido que eso, la cola se llenaría.
+Gran parte del diseño de actualizarLCD() existe para evitar justamente eso.
+
+Formato de cada nibble guardado en el buffer (m_lcdBuffer):
+
+    bit 7 (0x80) = 1 si es COMANDO (RS = 0), 0 si es DATO/carácter (RS = 1)
+    bit 6 (0x40) = 1 si después de mandarlo hay que esperar (clear / home)
+    bits 3..0    = los 4 bits que van a D7..D4
+
+
+-------------------------------------------------------------------------------
+2. QUÉ MUESTRA LA PANTALLA
+-------------------------------------------------------------------------------
+
+    +----------------+
+    |STANDALONE SEN  |   <- línea 0: modo + forma de onda
+    |Att: 4095 +1 CAR|   <- línea 1: último pote tocado + octava + envolvente
+    +----------------+
+
+Línea 0 (16 caracteres):
+  - "STANDALONE" o "REMOTE" (relleno a 10 caracteres)
+  - un espacio
+  - forma de onda: "SEN" (senoidal), "CUA" (cuadrada), "SIE" (sierra),
+    "TRI" (triangular), rellena a 5 caracteres
+
+Línea 1 (16 caracteres):
+  - 9 caracteres: mensaje del último potenciómetro que se movió, por ejemplo
+    "Att: 4095", "Ratio: 3", "FM: 1200". Se muestra durante 2 segundos y
+    después queda en blanco.
+  - un espacio
+  - la octava con signo: "+0", "+1", "-2", etc. (2 caracteres)
+  - un espacio
+  - "CAR" o "MOD": qué envolvente ADSR están editando los potes en ese
+    momento (portadora o moduladora).
+
+  9 + 1 + 2 + 1 + 3 = 16 caracteres exactos.
+
+
+-------------------------------------------------------------------------------
+3. VARIABLES QUE USA (Sintetizador.h)
+-------------------------------------------------------------------------------
+
+  TICKS_LCD = 2000        Cuántos ms se muestra el mensaje de un pote (2 s).
+  LCD_REFRESH_MS = 100    Tiempo mínimo entre dos escrituras al LCD (100 ms).
+  LCD_UMBRAL_POTE = 30    Cuánto tiene que cambiar un pote para considerarlo
+                          "movido" (evita que el ruido del ADC llene la
+                          pantalla de mensajes).
+
+  m_lcdTicks    (volatile) ms que le quedan al mensaje del pote. Lo carga
+                detectarCambio() con TICKS_LCD y lo descuenta el SysTick.
+  m_lcdRefresh  (volatile) ms que faltan para poder volver a escribir el LCD.
+                Lo carga actualizarLCD() y lo descuenta el SysTick.
+  m_msgNombre   Nombre del pote a mostrar ("Att", "Dec", "Sus", "Rel",
+                "Ratio", "FM", "Vol").
+  m_msgValor    Valor de ese pote.
+  m_lcdPrev[2][17]  Copia de lo último que se encoló en cada línea. Sirve
+                para no volver a mandar una línea que no cambió.
+
+Las dos primeras son volatile porque se modifican en la interrupción
+(SysTick) y se leen en el main: sin volatile el compilador podría quedarse
+con un valor viejo en un registro.
+
+
+-------------------------------------------------------------------------------
+4. LAS FUNCIONES QUE TRABAJAN JUNTO CON actualizarLCD()
+-------------------------------------------------------------------------------
+
+4.1 ticksLCD()  (se ejecuta cada 1 ms, desde el SysTick)
+--------------------------------------------------------
+Sintetizador también es un PerifericoTemporizado, así que su
+HandlerDelPeriferico() se llama cada 1 ms y lo único que hace es ticksLCD():
+
+    if(m_lcdTicks > 0)   m_lcdTicks--;     // descuenta el tiempo del mensaje
+    if(m_lcdRefresh > 0) m_lcdRefresh--;   // descuenta el tiempo de refresco
+
+Son dos temporizadores por software en milisegundos.
+
+4.2 detectarCambio()  (main, en modo STANDALONE)
+------------------------------------------------
+estadoStandalone() carga m_valores[0..6] con Att, Dec, Sus, Rel, Ratio, FM
+y Vol, y llama a detectarCambio(). Esta función compara cada valor contra
+el último que se mostró (m_valoresPrev):
+
+  - Si cambió más que el umbral (30 para los potes, 1 para el Ratio, que
+    solo vale 1..8), guarda el nombre y el valor en m_msgNombre/m_msgValor
+    y pone m_lcdTicks = 2000 => el mensaje se va a ver 2 segundos.
+  - La primera vez (m_valoresListo = false) solo copia los valores sin
+    mostrar nada, para que al arrancar (o al volver de REMOTE) no aparezca
+    un mensaje "falso" por cada pote.
+
+Importante: detectarCambio() no escribe en el LCD, solo decide QUÉ mensaje
+mostrar. El que escribe es actualizarLCD().
+
+
+-------------------------------------------------------------------------------
+5. actualizarLCD() PASO A PASO
+-------------------------------------------------------------------------------
+
+Se llama al final de Sintetizador::ejecutar(), o sea en cada vuelta del
+while(1) del main (miles de veces por segundo).
+
+    void Sintetizador::actualizarLCD()
+    {
+        static const char* const onda[] = { "SEN", "CUA", "SIE", "TRI" };
+        static const char* const modo[] = { "STANDALONE", "REMOTE" };
+        char l0[LCD_LINE_SIZE + 1];
+        char l1[LCD_LINE_SIZE + 1];
+        char tmp[LCD_LINE_SIZE + 1];
+
+  Tablas de texto para el modo y la onda (static const: viven en flash, no
+  se crean en cada llamada). l0 y l1 son las dos líneas a armar; tmp es
+  auxiliar. Todas miden 16 + 1 (el '\0' del final).
+
+PASO 1: ¿Ya puedo escribir?
+---------------------------
+        if(m_lcdRefresh > 0)
+            return;
+
+  Si no pasaron 100 ms desde la última escritura, sale sin hacer nada.
+  Como mandar las dos líneas tarda 68 ms (ver sección 1), esperar 100 ms
+  garantiza que la cola ya se vació antes de encolar más. Esto limita la
+  pantalla a ~10 actualizaciones por segundo, que para un humano es
+  suficiente, y evita que el main llene el buffer.
+
+PASO 2: Armar la línea 0
+------------------------
+        snprintf(l0, sizeof(l0), "%-10s %-5s",
+                 modo[(m_estado == STANDALONE) ? 0 : 1], onda[m_onda]);
+
+  "%-10s" = texto alineado a la izquierda, rellenado con espacios hasta 10.
+  "%-5s"  = lo mismo hasta 5.
+  Resultado: siempre 16 caracteres, por ejemplo "REMOTE     TRI  ".
+
+  Que la línea tenga SIEMPRE 16 caracteres es clave: el LCD no borra lo
+  que había antes, solo sobrescribe. Si se pasara de "STANDALONE" a
+  "REMOTE" sin rellenar, quedaría "REMOTELONE". Rellenando con espacios
+  se pisan los restos del texto anterior sin tener que usar el comando de
+  borrar pantalla (que es lento y hace parpadear el display).
+
+  snprintf (y no sprintf) nunca escribe más de sizeof(l0) bytes, así que
+  aunque un texto fuera más largo no se pasa del arreglo.
+
+PASO 3: Armar el mensaje del pote
+---------------------------------
+        if(m_lcdTicks > 0)
+            snprintf(tmp, sizeof(tmp), "%s: %u", m_msgNombre, (unsigned)m_msgValor);
+        else
+            tmp[0] = '\0';
+
+  Mientras no se vencieron los 2 segundos, tmp = "Att: 4095" (por ejemplo).
+  Cuando m_lcdTicks llega a 0, tmp queda vacío => en la pantalla esa zona
+  queda en blanco. Así el mensaje desaparece solo.
+
+PASO 4: Armar la línea 1
+------------------------
+        snprintf(l1, sizeof(l1), "%-9.9s %+d %s", tmp, (int)m_octava,
+                 (m_adsr == 0) ? "CAR" : "MOD");
+
+  "%-9.9s" = el mensaje, alineado a la izquierda, rellenado A 9 y además
+             CORTADO a 9 caracteres (el ".9" es la precisión: máximo 9).
+             Así un mensaje largo no empuja la octava fuera de lugar.
+  "%+d"    = la octava siempre con signo: +0, +1, -1, -2...
+  "%s"     = "CAR" si m_adsr == 0, "MOD" si m_adsr == 1.
+
+  Resultado: siempre 16 caracteres, por ejemplo "Att: 4095 +1 CAR" o,
+  sin mensaje, "          +0 MOD".
+
+PASO 5: Encolar solo lo que cambió
+----------------------------------
+        bool escribi = false;
+        if(strcmp(l0, m_lcdPrev[0]) != 0 && m_LCD.Set(l0, 0, 0))
+            { strcpy(m_lcdPrev[0], l0); escribi = true; }
+        if(strcmp(l1, m_lcdPrev[1]) != 0 && m_LCD.Set(l1, 1, 0))
+            { strcpy(m_lcdPrev[1], l1); escribi = true; }
+
+  Para cada línea:
+    a) strcmp compara la línea nueva con la última que se mandó.
+       Si son iguales, no se manda nada (la pantalla ya muestra eso).
+       Como el && corta en el primer falso, si la línea no cambió ni
+       siquiera se llama a Set().
+    b) Si cambió, se llama a m_LCD.Set(línea, renglón, columna 0).
+       Set() devuelve true si la pudo encolar entera, o false si la cola
+       no tenía lugar (y en ese caso no encola NADA).
+    c) Solo si Set() devolvió true se copia la línea a m_lcdPrev.
+       Si devolvió false, m_lcdPrev queda con el texto viejo, entonces en
+       el próximo refresco strcmp vuelve a dar "distinto" y se reintenta.
+       Así nunca se pierde una actualización aunque la cola esté llena.
+
+  m_lcdPrev arranca en ceros (memset en el constructor) = cadena vacía,
+  por eso en la primera llamada las dos líneas se consideran "cambiadas"
+  y se escriben.
+
+PASO 6: Arrancar la espera
+--------------------------
+        if(escribi)
+            m_lcdRefresh = LCD_REFRESH_MS;
+
+  Solo si se encoló algo se cargan los 100 ms de espera. Si nada cambió
+  no se espera, así un cambio que llegue en la próxima vuelta del main se
+  muestra enseguida.
+
+Resumen del flujo:
+
+    main (cada vuelta)                         SysTick (cada 1 ms)
+    ------------------                         -------------------
+    ejecutar()                                 Sintetizador: ticksLCD()
+      atenderTeclado()                           m_lcdTicks--, m_lcdRefresh--
+      estadoStandalone()                       Lcd: HandlerDelPeriferico()
+        detectarCambio()  -> m_msg*, m_lcdTicks    saca 1 nibble de la cola
+      actualizarLCD()                              y lo pone en el bus
+        ¿pasaron 100 ms? no -> return
+        arma l0 y l1 (16 caracteres siempre)
+        ¿cambió? -> Lcd::Set() -> encola nibbles
+        m_lcdRefresh = 100
+
+Ejemplo concreto: se gira el pote de Attack.
+  1. estadoStandalone() lee el pote; detectarCambio() ve que cambió más
+     de 30 => m_msgNombre = "Att", m_msgValor = 2010, m_lcdTicks = 2000.
+  2. En la siguiente vuelta en que m_lcdRefresh == 0, actualizarLCD() arma
+     l1 = "Att: 2010 +0 CAR". l0 no cambió => solo se encola l1 (34 nibbles).
+  3. El SysTick la manda en 34 ms.
+  4. Si el pote se sigue moviendo, el texto se actualiza como mucho cada
+     100 ms.
+  5. Cuando se deja de mover, a los 2 s m_lcdTicks llega a 0, tmp queda
+     vacío y l1 = "          +0 CAR" => se borra el mensaje.
+
+
+-------------------------------------------------------------------------------
+6. CAMBIOS HECHOS A LA CLASE Lcd ORIGINAL
+-------------------------------------------------------------------------------
+
+La clase se agregó en el commit e209b09 ("incorporacion de uart.h y lcd.h")
+tal como la dio la cátedra (autor: Marcelo, 11 jul. 2023). Se modificó una
+sola vez, en el commit 08c1d13 ("lcd arreglado"). No hay cambios sin
+commitear en src/Modulos/LCD.
+
+Cambio 1: Set() ahora devuelve bool y verifica si hay lugar
+-------------------------------------------------------------
+  Antes:  void Set(const char *string, uint8_t line, uint8_t pos)
+  Ahora:  bool Set(const char *string, uint8_t line, uint8_t pos)
+
+  Problema original: Set() encolaba sin fijarse si había lugar en el
+  buffer circular. Si el main escribía más rápido que lo que salía (1 nibble
+  por ms), m_lcdInxIn daba la vuelta y alcanzaba a m_lcdInxOut: se pisaban
+  datos que todavía no se habían mandado y, peor, cuando InxIn == InxOut la
+  cola se ve VACÍA y se perdía todo lo encolado. En pantalla esto se ve
+  como caracteres basura, faltantes o en lugares equivocados.
+
+  Ahora Set():
+    1. Cuenta el largo del texto.
+    2. Calcula los nibbles necesarios: 2 * (1 + largo)
+       (1 byte del comando de posición + 1 byte por carácter, 2 nibbles c/u).
+    3. Calcula cuántos nibbles están ocupados:
+          usados = (InxIn + LCD_BUFFER_SIZE - InxOut) % LCD_BUFFER_SIZE
+    4. Si necesarios + 2 > lugar libre => devuelve false sin encolar nada.
+       Los "+2" dejan siempre al menos 2 nibbles libres para que InxIn nunca
+       alcance a InxOut (que se confundiría con cola vacía).
+    5. Si entra, encola todo y devuelve true.
+
+  Es "todo o nada": nunca queda una línea encolada a medias. Esto es lo que
+  permite el reintento del PASO 5 de actualizarLCD().
+
+Cambio 2: buffer e índices volatile (Lcd.h)
+---------------------------------------------
+  m_lcdBuffer, m_lcdInxIn y m_lcdInxOut pasaron a ser volatile.
+  El main escribe la cola (Push) y la interrupción del SysTick la lee (Pop)
+  al mismo tiempo. Sin volatile, con optimización el compilador puede
+  guardar los índices en registros y una parte no ve los cambios que hizo
+  la otra.
+
+Cambio 3: espera después de los comandos lentos (clear / home)
+---------------------------------------------------------------
+  Nuevo miembro: uint8_t m_lcdEspera.
+
+  Problema original: el HD44780 tarda ~1,5 ms en ejecutar "Clear display"
+  (0x01) y "Return home" (0x02/0x03); el resto de los comandos tarda
+  ~40 us. Como el driver manda un nibble por ms, después del clear (que
+  está al final de la inicialización) el siguiente nibble llegaba cuando
+  el LCD todavía estaba ocupado y lo ignoraba => se perdía el primer
+  carácter o la posición del cursor.
+
+  Ahora:
+    - En Push(), si el comando es 0x01, 0x02 o 0x03, al segundo nibble se
+      le prende el bit 0x40 ("después de mandarme, esperá").
+    - En HandlerDelPeriferico(), después de mandar un nibble con 0x40 se
+      carga m_lcdEspera = 3.
+    - Al principio de HandlerDelPeriferico(), si m_lcdEspera > 0 se
+      descuenta y se sale sin mandar nada. Son 3 ms de espera (más que el
+      1,5 ms que pide el clear, con margen).
+
+  El bit 0x40 no molesta al bus: al poner el nibble en D4..D7 solo se usan
+  los bits 0 a 3.
+
+Cambio 4: pulso de EN con demoras reales
+-----------------------------------------
+  Nueva función: lcdDelayCorto() = for (volatile uint32_t d = 0; d < 20; d++);
+
+  Problema original: en HandlerDelPeriferico() el pulso de EN era
+        SetPin(); SetPin(); ClrPin(); ClrPin();
+  o sea, se repetían las instrucciones para "hacer tiempo". A 30 MHz eso
+  puede dar un pulso más corto de lo que pide el HD44780 (EN en alto al
+  menos 450 ns, y los datos/RS estables antes de subir EN). Si el pulso es
+  muy corto el LCD no toma el dato.
+
+  Ahora:
+        (datos y RS ya puestos)
+        lcdDelayCorto();   // setup: datos estables antes de subir EN
+        EN = 1
+        lcdDelayCorto();   // EN en alto el tiempo suficiente
+        EN = 0
+        lcdDelayCorto();   // hold: datos estables después de bajar EN
+
+  Lo mismo se agregó en el constructor para los pulsos de inicialización.
+  El "volatile" en la variable del for es para que el compilador no
+  elimine el bucle vacío al optimizar.
+
+Cambio 5: demoras de la inicialización
+---------------------------------------
+  - Todos los for de demora del constructor pasaron a usar volatile, por el
+    mismo motivo: sin volatile, con optimización el compilador los borra y
+    la inicialización se hace sin esperas (el LCD no arranca).
+  - La demora inicial pasó de 10.000 a 1.000.000 de vueltas. El HD44780
+    necesita más de 40 ms desde que se alimenta antes de recibir el primer
+    comando; con 10.000 vueltas (y sin volatile) esa espera no estaba
+    garantizada y el LCD podía no inicializar (típicamente queda mostrando
+    la fila de cuadrados negros).
+
+  m_lcdEspera se inicializa en 0 en el constructor.
+
+Lo que NO se cambió:
+  - La secuencia de inicialización (3 veces 0x3, luego 0x2 para pasar a 4
+    bits, y los comandos 0x28, 0x08, 0x06, 0x0C, 0x01).
+  - Push() y Pop() (salvo la marca 0x40 en Push).
+  - El tamaño del buffer (LCD_BUFFER_SIZE = 340 nibbles = 170 bytes, unas
+    10 líneas completas).
+
+
+-------------------------------------------------------------------------------
+7. OBSERVACIONES (detalles que conviene saber)
+-------------------------------------------------------------------------------
+
+  - Push() incrementa m_lcdInxIn después del primer nibble SIN aplicar el
+    módulo, y lo aplica recién después del segundo. Funciona porque
+    LCD_BUFFER_SIZE (340) es par y cada Push agrega exactamente 2 nibbles,
+    así que el índice intermedio nunca vale 340. Si alguien cambia el
+    tamaño a un número impar, se escribiría fuera del arreglo.
+
+  - Además de los cambios del commit 08c1d13, después se borró el miembro
+    m_lcdDataCount (Lcd.h / Lcd.cpp): contaba los nibbles encolados pero
+    nunca se leía en ninguna parte del proyecto, y lo modificaban el main
+    (Push) y la interrupción (Pop) sin protección.

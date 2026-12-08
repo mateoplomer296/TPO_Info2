@@ -54,7 +54,6 @@ Lcd::Lcd( Gpio** bus):m_bus( bus )
 	uint8_t i;
 	m_lcdInxIn = 0;
 	m_lcdInxOut = 0;;
-	m_lcdDataCount = 0;
 	m_lcdEspera = 0;
 	InstalarPerifericoTemporizado(this);
 
@@ -137,8 +136,6 @@ int8_t Lcd::Push( uint8_t data , uint8_t control )
 			m_lcdBuffer [ m_lcdInxIn ] |= 0x40;
 	}
 
-	m_lcdDataCount += 2;
-
 	m_lcdInxIn ++;
 	m_lcdInxIn %= LCD_BUFFER_SIZE;
 
@@ -154,8 +151,6 @@ int16_t Lcd::Pop( void )
 		return -1;
 
 	dato = m_lcdBuffer [ m_lcdInxOut ] ;
-
-	m_lcdDataCount --;
 
 	m_lcdInxOut ++;
 	m_lcdInxOut %= LCD_BUFFER_SIZE;

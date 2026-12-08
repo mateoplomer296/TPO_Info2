@@ -49,7 +49,6 @@ Teclado::Teclado ( Gpio **r , Gpio **s  ):m_ret(r),m_scn(s)
 	m_BufferTeclado = NO_KEY;
 	m_BufferTecladoSuelto = NO_KEY;
 	m_TeclaConfirmada = NO_KEY;
-	m_UltimaTecla = NO_KEY;
 	m_MaxRebotes = 4 ;
 	uint8_t i;
 	if ( m_scn )
@@ -82,51 +81,21 @@ uint8_t Teclado::TecladoHW ( void )
 {
 	if ( m_scn )
 	{
-		// 1) Rets con TODAS las columnas liberadas: si alguno esta en bajo,
-		//    no lo baja ninguna columna ("ret trabado")
-		uint32_t retTrabados = 0;
-		for ( uint8_t k = 0 ; k < m_MaxScans ; k++ )
-			m_scn[k]->SetPin() ;
-		for ( volatile uint8_t d = 0 ; d < 20 ; d++ );
-		for ( uint8_t j = 0 ; j < m_MaxReturns ; j++ )
-			if ( m_ret[j]->GetPin( ) )
-				retTrabados |= ( 1u << j );
-
-		// 2) Escaneo COMPLETO: para cada columna guardo que rets ve en bajo
-		//    (bit j = ret j en bajo).
-		uint32_t mascara[8];
 		for ( uint8_t i = 0 ; i < m_MaxScans ; i++)
 		{
-			for ( uint8_t k = 0 ; k < m_MaxScans ; k++ )
-				m_scn[k]->SetPin() ;
+			// Pongo todos en estado neutro
+			for ( uint8_t j = 0 ; j < m_MaxScans ; j++ )
+				m_scn[j]->SetPin() ;
+
+			// Activo el pin a chequear
 			m_scn[i]->ClrPin();
-			for ( volatile uint8_t d = 0 ; d < 20 ; d++ );
 
-			mascara[i] = 0;
 			for ( uint8_t j = 0 ; j < m_MaxReturns ; j++)
+			{
 				if ( m_ret[j]->GetPin( ) )
-					mascara[i] |= ( 1u << j );
+					return j + i * m_MaxReturns ;
+			}
 		}
-		// Dejo todas las columnas en reposo
-		for ( uint8_t k = 0 ; k < m_MaxScans ; k++ )
-			m_scn[k]->SetPin() ;
-
-		// 3) Decision (igual que antes): primera columna, primer ret en bajo,
-		//    ignorando los rets trabados
-		for ( uint8_t i = 0 ; i < m_MaxScans ; i++)
-			for ( uint8_t j = 0 ; j < m_MaxReturns ; j++)
-				if ( ( mascara[i] & ~retTrabados ) & ( 1u << j ) )
-				{
-					m_UltimaTecla = j + i * m_MaxReturns ;
-					return m_UltimaTecla ;
-				}
-
-		// Si la ultima tecla leida tiene su ret trabado, la sigo reportando
-		if ( m_UltimaTecla != NO_KEY &&
-			 ( retTrabados & ( 1u << ( m_UltimaTecla % m_MaxReturns ) ) ) )
-			return m_UltimaTecla ;
-
-		m_UltimaTecla = NO_KEY ;
 	}
 	else
 	{

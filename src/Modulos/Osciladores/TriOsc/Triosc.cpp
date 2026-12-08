@@ -15,9 +15,12 @@ uint16_t Triosc::lookupShape(uint32_t phase, uint16_t amplitud)
 {
 	uint32_t triangle_phase = (phase & 0x80000000) ? ~phase : phase;
 
-	   // Escalamiento: triangle_phase ahora es un triángulo que va de 0 a 0x7FFFFFFF (31 bits).
-	   // Usamos el cast a 64 bits y desplazamos 31 lugares para normalizarlo a m_amplitude.
-	return (uint16_t)(((uint64_t)triangle_phase * amplitud) >> 31);
+	// triangle_phase va de 0 a 0x7FFFFFFF (31 bits).
+	// Le restamos 2^30 para centrarlo en 0 (-2^30 .. 2^30), lo escalamos
+	// a -pico .. +pico y lo recentramos en 512.
+	int32_t pico = ((int32_t)amplitud * 511) >> 9;
+	int32_t centered = (int32_t)triangle_phase - 0x40000000;
+	return (uint16_t)(512 + (int32_t)(((int64_t)centered * pico) >> 30));
 }
 Triosc::~Triosc() {
 	// TODO Auto-generated destructor stub

@@ -29,7 +29,6 @@ class Lcd:public PerifericoTemporizado
 		volatile uint8_t  m_lcdBuffer[LCD_BUFFER_SIZE];
 		volatile uint32_t m_lcdInxIn;
 		volatile uint32_t m_lcdInxOut;
-		uint32_t m_lcdDataCount;
 		uint8_t  m_lcdEspera;     // ticks (ms) a esperar tras un comando lento (clear / home)
 		Gpio**   m_bus;
 

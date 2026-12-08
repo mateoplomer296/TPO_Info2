@@ -87,8 +87,8 @@ void Inicializar ( void )
 {
 	//clock del sistema a 30Mhz
 	LPC_ROM_API->froApiBase->set_fro_frequency(30000);
-	SYSCON->FROOSCCTRL |= (1 << 17);
-	SYSCON->FRODIRECTCLKUEN &= ~1;
+	SYSCON->FROOSCCTRL |= (1 << 17); //le saco el divisor por 2
+	SYSCON->FRODIRECTCLKUEN &= ~1;  // lo activo
 	SYSCON->FRODIRECTCLKUEN |= 1;
 
 	// Columnas del teclado en open-drain (bit OD = 10 del IOCON): la columna activa

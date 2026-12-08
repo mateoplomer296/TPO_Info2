@@ -332,8 +332,6 @@ void Sintetizador::actualizarLCD()
         snprintf(tmp, sizeof(tmp), "%s: %u", m_msgNombre, (unsigned)m_msgValor);
     else
         tmp[0] = '\0';
-    // Linea 1: mensaje del pote a la izquierda (12 caracteres) y, fijo a la
-    // derecha, que envolvente estan editando los potes: CAR o MOD
     // Linea 1 (16 caracteres): "Att: 4095 +1 CAR"
     //   mensaje del pote (9) + octava (2) + envolvente que se edita (3)
     snprintf(l1, sizeof(l1), "%-9.9s %+d %s", tmp, (int)m_octava, (m_adsr == 0) ? "CAR" : "MOD");
